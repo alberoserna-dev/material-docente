@@ -233,3 +233,199 @@ Este ejemplo de `FORWARD` nos sirve para relacionar el uso de `iptables` visto e
 >    
 >3. Si un atacante logra subir una _web shell_ a `TiendaOnline` aprovechando un plugin desactualizado, ¿qué le impedirá lanzar un escaneo Nmap o un ataque de ransomware contra el `BackupNAS` y los 40 puestos de trabajo?
 
+## 2. Protocolos Seguros de Comunicación y Acceso Remoto
+
+Los sistemas actuales necesitan ser administrados, actualizados y operados a distancia. Si para gestionar un servidor en la DMZ o en la red interna utilizamos protocolos obsoletos que envían datos en texto plano, de poco servirá tener una arquitectura perimetral fuerte: cualquier actor situado en el camino podrá interceptar credenciales y tomar el control.
+
+### 2.1. Sustitución de protocolos heredados en claro (Telnet, FTP) por canales cifrados
+
+Durante las primeras décadas de Internet, la prioridad de los protocolos de red era la interoperabilidad, no la confidencialidad. Protocolos como **Telnet**, **FTP**, **HTTP** o **rlogin** transmiten tanto las credenciales de autenticación como la totalidad de los comandos y archivos en **texto claro**.
+
+Como ya comprobamos en la unidad anterior al analizar tráfico y al escribir reglas DPI en Suricata, cualquier atacante que logre situarse en la misma red local o en un nodo intermedio, puede leer las contraseñas en segundos e incluso inyectar comandos maliciosos en sesiones activas.
+
+**Mapa de migración: protocolos heredados frente a canales cifrados**
+
+En un entorno profesional de administración de sistemas, la regla es tajante: **todo protocolo administrativo o de transferencia en claro debe desinstalarse y sustituirse por su equivalente cifrado**.
+
+| **Función**                    | **Protocolo inseguro (Prohibido)** | **Puerto**     | **Alternativa segura (Estándar)** | **Puerto**           | **Mecanismo de protección**                                     |
+| ------------------------------ | ---------------------------------- | -------------- | --------------------------------- | -------------------- | --------------------------------------------------------------- |
+| **Administración CLI**         | Telnet / rsh / rlogin              | 23 / 514       | **SSH (v2)**                      | 22/TCP               | Cifrado simétrico de sesión + clave asimétrica + integridad MAC |
+| **Transferencia de ficheros**  | FTP                                | 21/TCP         | **SFTP** / **FTPS**               | 22 / 990 (o 21)      | SFTP: subsistema sobre túnel SSH. FTPS: FTP encapsulado en TLS  |
+| **Navegación / APIs Web**      | HTTP                               | 80/TCP         | **HTTPS**                         | 443/TCP              | TLS 1.2 / 1.3 con certificados digitales X.509                  |
+| **Correo (envío y recepción)** | SMTP / POP3 / IMAP                 | 25 / 110 / 143 | **SMTPS / POP3S / IMAPS**         | 465(587) / 995 / 993 | Cifrado TLS implícito o explícito (STARTTLS)                    |
+| **Monitorización de red**      | SNMPv1 / SNMPv2c                   | 161/UDP        | **SNMPv3**                        | 161/UDP              | Autenticación por usuario (SHA) y cifrado (AES)                 |
+
+>[!Note] Nota
+>- **FTPS (FTP Secure):** Es el protocolo FTP tradicional al que se le añade una capa TLS/SSL (similar a pasar de HTTP a HTTPS). Mantiene la complejidad de FTP al usar dos canales (control y datos), lo que complica mucho las reglas en cortafuegos perimetrales y NAT.
+    >
+>- **SFTP (SSH File Transfer Protocol):** No tiene nada que ver con FTP. Es un subsistema que viaja íntegramente cifrado dentro de una conexión **SSH** por un único puerto (**22/TCP**). Por su simplicidad en el filtrado perimetral y su robustez criptográfica, es el estándar preferido en servidores Linux.
+    
+### 2.2. SSH (Secure Shell) como túnel a nivel de aplicación
+
+**SSH (en su versión 2, RFC 4251)** es el estándar universal para la administración remota segura de sistemas Unix/Linux, dispositivos de red e incluso servidores Windows modernos (OpenSSH nativo). Más allá de ofrecer una terminal remota cifrada, SSH permite encapsular tráfico de otros protocolos a nivel de aplicación.
+
+#### A. Mecánica criptográfica de una conexión SSH
+
+Cuando ejecutamos `ssh usuario@servidor`, ocurren tres fases secuenciales antes de que aparezca el _prompt_:
+
+1. **Negociación y establecimiento de clave de sesión:** Cliente y servidor acuerdan algoritmos y ejecutan un intercambio de claves (habitualmente **Diffie-Hellman** sobre curva elíptica, `curve25519-sha256`) para generar una clave simétrica efímera que cifrará toda la sesión (por ejemplo, con `chacha20-poly1305` o `aes256-gcm`).
+    
+2. **Autenticación del servidor:** El servidor demuestra su identidad enviando su clave pública de host (_Host Key_). El cliente comprueba esa huella (_fingerprint_) en su archivo local `~/.ssh/known_hosts`. Si la huella cambia repentinamente, SSH bloquea la conexión con una alerta roja (`REMOTE HOST IDENTIFICATION HAS CHANGED!`), protegiéndonos frente a ataques _Man-in-the-Middle_.
+    
+3. **Autenticación del usuario:** Solo cuando el túnel cifrado ya existe y el servidor está verificado, el cliente demuestra quién es (mediante contraseña o, preferiblemente, clave asimétrica).
+    
+
+#### B. Autenticación mediante clave asimétrica
+
+El acceso por contraseña es vulnerable a ataques de fuerza bruta, _password spraying_ y reutilización de credenciales. En producción, la autenticación se realiza con **pares de claves criptográficas**:
+
+- **Clave privada:** Permanece **exclusivamente en el equipo del administrador** y debe protegerse con una frase de paso (_passphrase_) y permisos estrictos (`600`). Nunca se copia a los servidores.
+    
+- **Clave pública:** Se deposita en el servidor remoto dentro del archivo `~/.ssh/authorized_keys` del usuario correspondiente.
+
+
+
+
+```Bash
+# 1. Generar un par de claves Ed25519 en el equipo del administrador
+ssh-keygen -t ed25519 -C "admin@empresa.local"
+
+# 2. Copiar la clave pública al servidor remoto de forma segura
+ssh-copy-id -i ~/.ssh/id_ed25519.pub admin@172.16.10.5
+
+# 3. Permisos obligatorios en el servidor (si son demasiado abiertos, SSH rechaza la clave)
+chmod 700 ~/.ssh
+chmod 600 ~/.ssh/authorized_keys
+```
+
+#### C. Bastionado del demonio SSH (`sshd_config`)
+
+La configuración por defecto de OpenSSH prioriza la compatibilidad. Antes de exponer un servidor SSH en la DMZ o en la zona de gestión, debemos endurecer `/etc/ssh/sshd_config`:
+
+
+```Plaintext
+# /etc/ssh/sshd_config — Configuración endurecida de producción
+
+# 1. Reducir ruido de bots (medida complementaria, no sustitutiva)
+Port 2222
+
+# 2. Prohibir acceso directo del superusuario (obligar a entrar como usuario nominal y usar sudo)
+PermitRootLogin no
+
+# 3. Forzar autenticación exclusiva por clave pública y desactivar contraseñas
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+
+# 4. Principio de mínimo privilegio: restringir qué usuarios/grupos pueden entrar por SSH
+AllowGroups ssh-admins
+
+# 5. Mitigación de fuerza bruta y sesiones colgadas
+MaxAuthTries 3
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+
+# 6. Deshabilitar reenvío gráfico innecesario
+X11Forwarding no
+```
+
+> **Regla de oro del administrador remoto:** Antes de reiniciar el servicio tras editar `sshd_config`, ejecuta siempre **`sudo sshd -t`** para validar la sintaxis y **mantén abierta tu sesión SSH actual** mientras pruebas a entrar desde una segunda terminal. Un error tipográfico al reiniciar `sshd` en un servidor remoto puede dejarte fuera del sistema.
+
+#### D. Servidor Bastión
+
+Volviendo al diseño perimetral del Punto 1: si una empresa tiene 30 servidores en la red interna, **nunca abriremos 30 puertos SSH hacia Internet**. En su lugar, desplegamos un único servidor altamente endurecido en la DMZ denominado **Servidor Bastión** o **_Jump Host_**.
+
+El administrador se conecta primero al bastión y, desde él, "salta" hacia los servidores internos. La forma moderna y segura de hacerlo en OpenSSH es mediante la opción **`ProxyJump` (`-J`)**:
+
+``` Plaintext
+[ Admin (WAN) ] ===(Túnel SSH 1)===> [ Bastión (DMZ) ] ===(Túnel SSH 2)===> [ Servidor BD (LAN) ]
+ 203.0.113.45                         172.16.10.5                            10.0.20.50
+```
+
+
+```Bash
+# Salto directo en un solo comando sin dejar la clave privada en el bastión
+ssh -J admin@172.16.10.5 dbadmin@10.0.20.50
+```
+
+Para el trabajo diario, esta topología se automatiza en el archivo local `~/.ssh/config` del administrador:
+
+
+```Plaintext
+Host bastion
+    HostName 172.16.10.5
+    User admin
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+
+Host bd-interna
+    HostName 10.0.20.50
+    User dbadmin
+    ProxyJump bastion
+```
+
+Con este archivo, basta escribir `ssh bd-interna`. **Ventaja crítica de seguridad:** Con `ProxyJump`, el túnel hacia el servidor interno se cifra de extremo a extremo desde el ordenador del administrador; el servidor bastión solo reenvía paquetes cifrados y **nunca tiene acceso a la clave privada ni al contenido de la sesión** (a diferencia de técnicas antiguas como copiar claves al bastión o abusar de _Agent Forwarding_).
+
+#### E. Redirección de puertos (_Port Forwarding_ / Túneles SSH)
+
+SSH no solo sirve para abrir terminales: permite encapsular cualquier conexión TCP dentro de un túnel cifrado. Existen tres modalidades clave:
+
+1. **Redirección Local (_Local Port Forwarding_, `-L`):** Permite acceder desde nuestro equipo a un servicio interno que **no está expuesto al exterior** (por ejemplo, un panel web de monitorización o una base de datos que solo escucha en la LAN o en `127.0.0.1`).
+    
+    - **Sintaxis:** `ssh -L [puerto_local]:[ip_destino_final]:[puerto_destino_final] usuario@bastion`
+        
+    - **Ejemplo práctico:** Acceder al panel web interno `[http://10.0.20.50:8080](http://10.0.20.50:8080)` mapeándolo en nuestro puerto local `9000`:
+        
+        
+        ```Bash
+        ssh -N -L 9000:10.0.20.50:8080 admin@172.16.10.5
+        ```
+        
+        _(La opción `-N` indica que no queremos abrir shell interactiva, solo mantener el túnel abierto)._ Al abrir `http://localhost:9000` en nuestro navegador, el tráfico entra por nuestro puerto 9000, viaja cifrado por SSH hasta el bastión y este lo entrega al puerto 8080 de `10.0.20.50`.
+        
+2. **Redirección Remota (_Remote Port Forwarding_, `-R`):** Funciona en sentido inverso: abre un puerto en el servidor remoto y reenvía todo el tráfico que llegue a él hacia un equipo de nuestra red local.
+    
+    - **Sintaxis:** `ssh -R [puerto_remoto]:[ip_local]:[puerto_local] usuario@servidor_remoto`
+        
+    - **Uso y riesgo:** Es útil para dar soporte temporal a un equipo detrás de un cortafuegos o NAT sin abrir puertos entrantes. Sin embargo, también es una técnica muy usada por atacantes para crear **túneles inversos** y saltar el cortafuegos perimetral; por ello, en producción suele deshabilitarse (`AllowTcpForwarding no` o `GatewayPorts no`) salvo en bastiones autorizados.
+        
+3. **Redirección Dinámica (_Dynamic Port Forwarding_, `-D`):** Convierte la conexión SSH en un **proxy SOCKS5** local (`ssh -N -D 1080 admin@172.16.10.5`). Al configurar el navegador para usar `localhost:1080` como proxy SOCKS5, toda la navegación web sale cifrada a través del bastión, permitiendo alcanzar múltiples servidores web internos sin tener que crear un túnel `-L` para cada uno.
+    
+![](../../Pasted%20image%2020261130084849.png)
+
+### 2.3. Acceso gráfico seguro: RDP sobre túneles seguros y pasarelas de escritorio remoto
+
+En entornos con servidores Windows Server o puestos de trabajo corporativos, la administración gráfica se realiza habitualmente mediante **RDP (Remote Desktop Protocol)**, que utiliza el puerto **3389 (TCP/UDP)**.
+
+#### El riesgo crítico de exponer RDP directamente a Internet
+
+Publicar el puerto `3389` directamente en el router o cortafuegos perimetral hacia Internet es una de las principales causas de infecciones por _ransomware_ en empresas:
+
+- Los bots automatizados escanean constantemente el puerto 3389 en busca de objetivos para lanzar ataques masivos de fuerza bruta y _credential stuffing_.
+- Históricamente, RDP ha sufrido vulnerabilidades críticas de ejecución remota de código previas a la autenticación (como _BlueKeep_, CVE-2019-0708).
+    
+
+#### Medidas obligatorias para asegurar el acceso gráfico remoto
+
+1. **Endurecimiento del propio protocolo RDP (NLA y TLS):** Antes de permitir cualquier conexión RDP, incluso interna, debe estar habilitada la **Autenticación a Nivel de Red (NLA - _Network Level Authentication_)**. Sin NLA, el servidor Windows carga la pantalla de inicio de sesión gráfica completa antes de verificar quién es el usuario, consumiendo recursos (riesgo de DoS) y exponiendo la pila gráfica a vulnerabilidades. Con NLA, el cliente debe autenticarse previamente mediante CredSSP/TLS antes de iniciar la sesión remota.
+    
+2. **Encapsulación de RDP sobre túnel seguro (SSH o VPN):** Si un administrador necesita gestionar un Windows Server interno (`10.0.20.15:3389`) desde el exterior sin exponer el puerto 3389 en el perímetro, puede reutilizar exactamente el **Local Port Forwarding de SSH** visto en el apartado anterior:
+    
+    ```Bash
+    # Abrir túnel cifrado hacia el puerto RDP del Windows Server interno
+    ssh -N -L 13389:10.0.20.15:3389 admin@172.16.10.5
+    ```
+    
+    A continuación, el administrador abre su cliente de Escritorio Remoto (`mstsc` en Windows o `Remmina` en Linux) y se conecta a **`localhost:13389`**. El tráfico RDP nunca toca Internet directamente; viaja protegido dentro del túnel SSH (o, como veremos en el Bloque 3, dentro de una VPN corporativa).
+    
+3. **Pasarelas de Escritorio Remoto (_RD Gateway_ y Bastiones Web):** Cuando el acceso gráfico no es solo para dos administradores, sino para decenas de teletrabajadores, gestionar túneles SSH manuales no escala. En entornos empresariales se despliegan **pasarelas en la DMZ**:
+    
+    - **Microsoft Remote Desktop Gateway (RD Gateway):** Se ubica en la DMZ y expone únicamente el puerto **HTTPS (443/TCP)**. Encapsula el tráfico RDP dentro de TLS/HTTPS, exige autenticación (integrable con Active Directory y MFA) y aplica políticas de autorización (_CAP_ para quién puede conectar y _RAP_ para a qué equipos internos puede llegar). Al usar el puerto 443, atraviesa sin problemas la mayoría de cortafuegos corporativos o redes de hoteles.
+        
+    - **Pasarelas Web _Clientless_ (ej. Apache Guacamole):** Se despliegan en la DMZ y permiten al usuario conectarse desde un simple navegador web mediante **HTTPS**. La pasarela traduce internamente la sesión a RDP, SSH o VNC hacia los equipos de la LAN, centralizando el control de acceso, la autenticación multifactor (MFA) y la grabación en vídeo de sesiones administrativas para auditoría.
+        
+
+![](../../Pasted%20image%2020261130085054.png)
+
