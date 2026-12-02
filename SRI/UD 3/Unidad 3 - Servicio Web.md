@@ -15,8 +15,7 @@ La **World Wide Web (WWW)** funciona bajo un modelo **cliente-servidor** sobre l
     
 5. **Renderizado y peticiones secundarias:** El navegador interpreta el HTML y lanza nuevas peticiones HTTP para descargar cada recurso enlazado (hojas de estilo CSS, scripts JS, fuentes e imágenes).
 
-
-![[Pasted image 20261127144243.png]]
+![](Pasted%20image%2020261127144243.png)
 
 ### 1.2. El Cliente Web: más allá del navegador
 
@@ -47,7 +46,7 @@ Históricamente, los servidores web clásicos creaban un **proceso o hilo por ca
     
 - **Procesos Trabajadores:** Se ejecutan con un usuario sin privilegios (`www-data` en Ubuntu/Debian). Normalmente se lanza un _worker_ por núcleo de CPU. Cada _worker_ utiliza un bucle de eventos no bloqueante (`epoll` en Linux) capaz de atender **miles de conexiones simultáneas** con un consumo mínimo y predecible de RAM.
 
-  ![[Pasted image 20261127145020.png]]
+  ![](Pasted%20image%2020261127145020.png)
 
 >[!NOTE] Nota 
 >Hoy en día Nginx y Apache HTTP Server lideran el ecosistema web, junto con soluciones en la nube como Cloudflare, LiteSpeed o Caddy. Además de servidor web puro, Nginx es el estándar de facto como proxy inverso y balanceador de carga, roles que desplegaremos en la UD6.
@@ -91,7 +90,7 @@ Las URL solo admiten un subconjunto limitado de caracteres ASCII. Los espacios y
 4. **Conexiones persistentes:** En HTTP/1.0 se abría y cerraba una conexión TCP nueva por cada archivo (muy lento). Desde HTTP/1.1 las conexiones son persistentes por defecto, reutilizando el mismo túnel TCP para descargar HTML, CSS e imágenes secuencialmente.
 
 
-#### Estructura de los mensajes HTTP
+**Estructura de los mensajes HTTP**
 
 Tanto las peticiones como las respuestas en HTTP/1.1 comparten exactamente la misma anatomía de cuatro partes. Un detalle sintáctico crítico: **las cabeceras y el cuerpo están separados obligatoriamente por una línea en blanco** (`\r\n`, retorno de carro + salto de línea).
 
@@ -140,7 +139,7 @@ Connection: keep-alive
     
 4. **Cuerpo (_Body_):** El recurso solicitado (HTML, imagen binaria, JSON, etc.).
 
-#### Métodos HTTP
+**Métodos HTTP**
 
 El **método** indica la acción que el cliente desea realizar sobre el recurso indicado en la URL. Dos propiedades clave para administradores son:
 
@@ -158,7 +157,7 @@ El **método** indica la acción que el cliente desea realizar sobre el recurso 
 |**`DELETE`**|Eliminar el recurso indicado.|Opcional|No|Sí|Borrado de recursos en APIs REST.|
 |**`OPTIONS`**|Consultar qué métodos y políticas permite el servidor para esa URL.|No|Sí|Sí|Comprobaciones _preflight_ de CORS en navegadores.|
 
-#### Cabeceras HTTP esenciales para un administrador
+**Cabeceras HTTP esenciales para un administrador**
 
 Las cabeceras controlan gran parte del comportamiento del servidor web. Estas son las más importantes que encontraremos al administrar y depurar Nginx:
 
@@ -176,7 +175,7 @@ Las cabeceras controlan gran parte del comportamiento del servidor web. Estas so
 |**Respuesta**|`Cache-Control` / `ETag`|Controlan cuánto tiempo puede guardar el navegador un recurso en caché y permiten validar si ha cambiado (`304 Not Modified`).|
 |**Respuesta**|`Set-Cookie`|Ordena al navegador almacenar una cookie con atributos de seguridad (`HttpOnly`, `Secure`, `SameSite`).|
 
-#### Códigos de estado HTTP
+**Códigos de estado HTTP**
 
 Los códigos de estado son números de 3 dígitos agrupados en **5 familias**. Saber leerlos de memoria es esencial para interpretar el `access.log` de Nginx y resolver incidencias:
 
@@ -189,7 +188,7 @@ Los códigos de estado son números de 3 dígitos agrupados en **5 familias**. S
 |**5xx**|**Error del servidor**|**`500 Internal Server Error`** (fallo interno o error en aplicación/configuración) · **`502 Bad Gateway`** (Nginx como proxy inverso no recibe respuesta válida del servidor _backend_) · **`503 Service Unavailable`** (servidor sobrecargado o en mantenimiento) · **`504 Gateway Timeout`** (el _backend_ tardó demasiado en responder).|
 
 
-#### Evolución del protocolo: de HTTP/1.0 a HTTP/3
+**Evolución del protocolo: de HTTP/1.0 a HTTP/3**
 
 El protocolo HTTP ha evolucionado para reducir la latencia y adaptarse a páginas modernas con decenas de recursos simultáneos:
 
@@ -199,3 +198,219 @@ El protocolo HTTP ha evolucionado para reducir la latencia y adaptarse a página
 |**HTTP/1.1**|1997|TCP|Texto plano|Conexiones persistentes (_Keep-Alive_), cabecera `Host` obligatoria (permite _Virtual Hosting_) y caché avanzada. Sufre bloqueo de cabecera (_Head-of-Line Blocking_) a nivel HTTP.|
 |**HTTP/2**|2015|TCP (+TLS en navegadores)|**Binario**|**Multiplexación** (múltiples peticiones y respuestas simultáneas en una sola conexión TCP) y compresión de cabeceras (**HPACK**). Sigue sufriendo _Head-of-Line Blocking_ en la capa TCP si se pierde un paquete.|
 |**HTTP/3**|2022|**UDP (QUIC)**|**Binario**|Sustituye TCP por **QUIC** sobre UDP con **TLS 1.3 integrado**. Elimina el bloqueo por pérdida de paquetes entre flujos independientes y acelera el establecimiento de conexión (ideal en redes móviles).|
+
+## 2. Instalación y anatomía de Nginx
+
+### 2.1. Instalación de Nginx en Ubuntu Server
+
+En Ubuntu Server, Nginx está disponible directamente en los repositorios oficiales. El procedimiento de instalación sigue el flujo estándar de administración de paquetes con `apt`:
+
+
+```Bash
+# 1. Actualizar el índice de paquetes
+sudo apt update
+
+# 2. Instalar Nginx
+sudo apt install -y nginx
+
+# 3. Comprobar la versión instalada
+nginx -v
+```
+
+Al finalizar la instalación, Ubuntu habilita y arranca automáticamente el servicio `nginx.service` mediante **systemd**.
+
+**Ajuste del cortafuegos (UFW)**
+
+Si el servidor tiene activo el cortafuegos `ufw`, es necesario permitir el tráfico web. Al instalarse, Nginx registra tres perfiles predefinidos en UFW:
+
+|**Perfil UFW**|**Puertos abiertos**|**Cuándo usarlo**|
+|---|---|---|
+|`Nginx HTTP`|`80/TCP`|Entornos de laboratorio o tráfico solo HTTP (UD5).|
+|`Nginx HTTPS`|`443/TCP`|Servidores que solo atienden tráfico cifrado.|
+|`Nginx Full`|`80/TCP` y `443/TCP`|Servidores en producción con redirección HTTP → HTTPS (UD6).|
+
+
+```Bash
+# Listar perfiles disponibles y permitir HTTP
+sudo ufw app list
+sudo ufw allow 'Nginx HTTP'
+sudo ufw status
+```
+
+### 2.2. Gestión del servicio y comprobación de puertos
+
+Como administradores, debemos dominar el ciclo de vida del demonio `nginx` con `systemctl`. En entornos de producción, **la diferencia entre `reload` y `restart` es crítica**:
+
+|**Comando**|**Efecto sobre el servicio**|**¿Corta conexiones activas?**|**Uso habitual**|
+|---|---|---|---|
+|`sudo systemctl status nginx`|Muestra estado, PID del _Master_ y los _Workers_, y últimas líneas de log.|No|Diagnóstico rápido.|
+|`sudo systemctl start nginx`|Arranca el servicio si está detenido.|—|Arranque manual.|
+|`sudo systemctl stop nginx`|Detiene el servicio por completo.|Sí|Mantenimiento o parada.|
+|**`sudo systemctl reload nginx`**|**Recarga la configuración** lanzando nuevos _workers_ y cerrando los antiguos cuando terminan sus peticiones.|**No**|**Siempre tras editar ficheros de configuración.**|
+|`sudo systemctl restart nginx`|Detiene y vuelve a arrancar el proceso maestro y todos los _workers_.|Sí|Cambios profundos o bloqueo del servicio.|
+|`sudo systemctl enable nginx`|Habilita el arranque automático al iniciar el sistema.|No|Garantizar persistencia tras reinicio.|
+
+**Regla de oro antes de recargar: `sudo nginx -t`**
+
+Antes de ejecutar un `reload` o `restart`, **siempre** debemos validar la sintaxis de todos los archivos de configuración. Si falta un punto y coma (`;`) o una llave (`}`), `nginx -t` nos indicará exactamente el archivo y el número de línea del error sin tumbar el servicio en producción:
+
+
+```Bash
+sudo nginx -t
+```
+
+Salida esperada cuando todo es correcto:
+
+
+```Plaintext
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+```
+
+### Verificación de puertos a la escucha con `ss`
+
+Para confirmar que Nginx está realmente escuchando en el puerto `80/TCP` (y detectar conflictos si otro servicio como Apache ya ocupa ese puerto), utilizamos `ss` (_Socket Statistics_):
+
+```Bash
+sudo ss -tlnp | grep nginx
+```
+
+- **`-t`**: Solo sockets TCP.
+- **`-l`**: Solo sockets en estado de escucha (_LISTEN_).
+- **`-n`**: Muestra puertos numéricos (`80`) en lugar de nombres (`http`).
+- **`-p`**: Muestra el proceso y PID propietario del socket (requiere `sudo`).
+
+
+Salida típica:
+
+
+
+```Plaintext
+LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1421,fd=6),("nginx",pid=1420,fd=6))
+LISTEN 0 511 [::]:80    [::]:*    users:(("nginx",pid=1421,fd=7),("nginx",pid=1420,fd=7))
+```
+
+- `0.0.0.0:80` indica que escucha en **todas las interfaces IPv4** del servidor.
+    
+- `[::]:80` indica que escucha en **todas las interfaces IPv6**.
+
+
+### 2.3. Estructura de directorios de Nginx y raíz web
+
+En sistemas basados en Debian/Ubuntu, Nginx organiza su configuración de forma modular dentro de `/etc/nginx/`, mientras que el contenido web se sirve por defecto desde `/var/www/html/`.
+
+|**Ruta**|**Función principal**|
+|---|---|
+|**`/etc/nginx/nginx.conf`**|**Archivo principal de configuración.** Define parámetros globales (_worker processes_, usuario `www-data`, logs por defecto) e incluye el resto de directorios mediante la directiva `include`.|
+|**`/etc/nginx/sites-available/`**|Almacena los archivos de configuración de todos los sitios virtuales (_Server Blocks_) disponibles, estén activos o no. Incluye el sitio por defecto `default`.|
+|**`/etc/nginx/sites-enabled/`**|Contiene **enlaces simbólicos** (`ln -s`) hacia los archivos de `sites-available/` que queremos mantener activos. Nginx solo carga lo que está aquí.|
+|**`/etc/nginx/conf.d/`**|Directorio alternativo para configuraciones adicionales (archivos `*.conf`) que se cargan automáticamente dentro del bloque `http`. Muy usado en despliegues con Docker o distribuciones Red Hat/CentOS.|
+|**`/etc/nginx/modules-enabled/`**|Enlaces simbólicos a los archivos `.conf` que cargan **módulos dinámicos** (`load_module`). Lo trabajaremos a fondo en el Bloque 3.|
+|**`/etc/nginx/mime.types`**|Mapa que relaciona extensiones de archivo (`.html`, `.css`, `.png`, `.pdf`) con su cabecera `Content-Type` (tipo MIME).|
+|**`/var/www/html/`**|**Raíz web por defecto** (_Document Root_) donde se alojan los archivos estáticos que entrega el sitio `default`.|
+|**`/var/log/nginx/`**|Directorio de registros del servicio (`access.log` y `error.log`).|
+
+![](Pasted%20image%2020261202084450.png)
+
+**Permisos y usuario `www-data`**
+
+Los procesos _worker_ de Nginx se ejecutan como el usuario sin privilegios **`www-data`** (grupo `www-data`). Por tanto:
+
+- Para servir un archivo, `www-data` necesita permiso de **lectura (`r`)** sobre el archivo y de **ejecución/paso (`x`)** sobre todos los directorios padres hasta llegar a él.
+    
+- Si un archivo o carpeta dentro de `/var/www/` no tiene permisos adecuados para `www-data`, Nginx devolverá un error **`403 Forbidden`**.
+    
+
+### 2.4. Jerarquía de bloques: `http`, `server` y `location`
+
+La configuración de Nginx se estructura en **directivas simples** (terminadas siempre en punto y coma `;`) y **directivas de bloque** (delimitadas por llaves `{ ... }`), también llamadas **contextos**.
+
+Los contextos siguen una jerarquía estricta de herencia: una directiva definida en un bloque superior se hereda en los inferiores, salvo que se sobrescriba.
+
+
+```Nginx
+# Contexto MAIN (en /etc/nginx/nginx.conf)
+user www-data;
+worker_processes auto;
+
+events {
+    worker_connections 768;
+}
+
+http {
+    # Configuración global para todo el tráfico HTTP
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+
+    # Carga los Server Blocks activos
+    include /etc/nginx/sites-enabled/*;
+
+    # Ejemplo de bloque SERVER (habitualmente en sites-available/default)
+    server {
+        listen 80 default_server;
+        server_name _;
+
+        root /var/www/html;
+        index index.html index.htm;
+
+        # Bloques LOCATION: reglas específicas según la ruta URL solicitada
+        location / {
+            try_files $uri $uri/ =404;
+        }
+
+        location /descargas {
+            autoindex on;
+        }
+    }
+}
+```
+
+| **Contexto**   | **Ámbito de aplicación**                                                                                                       | **Equivalente conceptual**               |     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | --- |
+| **`main`**     | Todo el proceso de Nginx (usuario, número de _workers_, PID).                                                                  | Configuración global del demonio.        |     |
+| **`events`**   | Gestión de conexiones de red por cada _worker_.                                                                                | Motor de concurrencia (`epoll`).         |     |
+| **`http`**     | Todo el tráfico web (tipos MIME, compresión Gzip, formato de logs).                                                            | Configuración general del servicio HTTP. |     |
+| **`server`**   | Define un **sitio virtual** (_Server Block_) concreto, diferenciado por puerto (`listen`) o nombre de dominio (`server_name`). | Un _Virtual Host_ en Apache.             |     |
+| **`location`** | Aplica reglas específicas a una **ruta (URI)** dentro de un `server` (p. ej., `/`, `/imagenes`, `/privado`).                   | Un bloque `<Directory>` o `<Location>`.  |     |
+
+![](Pasted%20image%2020261202084653.png)
+
+### 2.5. Directivas base imprescindibles
+
+Dentro de un bloque `server` y sus bloques `location`, estas son las seis directivas fundamentales que debemos dominar desde el primer día:
+
+|**Directiva**|**Contexto habitual**|**Sintaxis de ejemplo**|**Qué hace**|
+|---|---|---|---|
+|**`listen`**|`server`|`listen 80 default_server;`|Indica la IP y/o puerto TCP donde escucha el sitio. `default_server` marca qué sitio responde si el `Host` no coincide con ningún otro.|
+|**`root`**|`server`, `location`|`root /var/www/html;`|Define la carpeta base del sistema de archivos donde Nginx busca los recursos. Nginx **concatena** la URI al final de `root`.|
+|**`index`**|`http`, `server`, `location`|`index index.html index.htm;`|Lista ordenada de archivos por defecto que Nginx busca cuando el cliente solicita un directorio (p. ej., `/`).|
+|**`try_files`**|`location`|`try_files $uri $uri/ =404;`|Comprueba en orden si existe el archivo exacto (`$uri`), si existe como directorio (`$uri/`) y, si falla todo, devuelve el código `404`.|
+|**`error_page`**|`http`, `server`, `location`|`error_page 404 /404.html;`|Permite mostrar una página HTML personalizada en lugar de la página de error genérica de Nginx cuando ocurre un código `4xx` o `5xx`.|
+|**`autoindex`**|`server`, `location`|`autoindex on;`|Si está en `on` y un directorio no tiene archivo `index`, Nginx genera automáticamente un **listado navegable** de sus archivos. Por seguridad viene en `off` por defecto (devuelve `403 Forbidden`).|
+
+**Cómo resuelve Nginx una petición con `root` y `try_files`**
+
+Si un cliente pide `[http://192.168.10.10/docs/manual.pdf](http://192.168.10.10/docs/manual.pdf)` y tenemos `root /var/www/html;`:
+
+1. Nginx construye la ruta física: `/var/www/html` + `/docs/manual.pdf` = `/var/www/html/docs/manual.pdf`.
+    
+2. Evalúa `try_files $uri $uri/ =404;`:
+    
+    - ¿Existe el archivo `/var/www/html/docs/manual.pdf`? → Sí: lo entrega con **`200 OK`**.
+        
+    - Si no existe como archivo, ¿es un directorio con un `index.html` dentro? → Si existe, entrega el índice; si es un directorio sin índice y `autoindex off;`, devuelve **`403 Forbidden`**.
+        
+    - Si no existe ni como archivo ni como directorio → devuelve **`404 Not Found`**.
+        
+
+### 2.6. Regla práctica de seguridad inicial: `server_tokens`
+
+Por defecto, Nginx muestra su número de versión exacto en la cabecera `Server` y en las páginas de error (`nginx/1.24.0 (Ubuntu)`), lo cual facilita a un atacante buscar vulnerabilidades conocidas de esa versión.
+
+En `/etc/nginx/nginx.conf`, dentro del bloque `http`, basta con descomentar:
+
+```Nginx
+server_tokens off;
+```
+
+Tras recargar (`sudo systemctl reload nginx`), la cabecera pasará a mostrar únicamente `Server: nginx`.
