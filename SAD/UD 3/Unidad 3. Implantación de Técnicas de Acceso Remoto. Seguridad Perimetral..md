@@ -264,7 +264,7 @@ En un entorno profesional de administración de sistemas, la regla es tajante: *
 
 **SSH (en su versión 2, RFC 4251)** es el estándar universal para la administración remota segura de sistemas Unix/Linux, dispositivos de red e incluso servidores Windows modernos (OpenSSH nativo). Más allá de ofrecer una terminal remota cifrada, SSH permite encapsular tráfico de otros protocolos a nivel de aplicación.
 
-#### A. Mecánica criptográfica de una conexión SSH
+**A. Mecánica criptográfica de una conexión SSH**
 
 Cuando ejecutamos `ssh usuario@servidor`, ocurren tres fases secuenciales antes de que aparezca el _prompt_:
 
@@ -273,18 +273,14 @@ Cuando ejecutamos `ssh usuario@servidor`, ocurren tres fases secuenciales antes 
 2. **Autenticación del servidor:** El servidor demuestra su identidad enviando su clave pública de host (_Host Key_). El cliente comprueba esa huella (_fingerprint_) en su archivo local `~/.ssh/known_hosts`. Si la huella cambia repentinamente, SSH bloquea la conexión con una alerta roja (`REMOTE HOST IDENTIFICATION HAS CHANGED!`), protegiéndonos frente a ataques _Man-in-the-Middle_.
     
 3. **Autenticación del usuario:** Solo cuando el túnel cifrado ya existe y el servidor está verificado, el cliente demuestra quién es (mediante contraseña o, preferiblemente, clave asimétrica).
-    
 
-#### B. Autenticación mediante clave asimétrica
+**B. Autenticación mediante clave asimétrica**
 
 El acceso por contraseña es vulnerable a ataques de fuerza bruta, _password spraying_ y reutilización de credenciales. En producción, la autenticación se realiza con **pares de claves criptográficas**:
 
 - **Clave privada:** Permanece **exclusivamente en el equipo del administrador** y debe protegerse con una frase de paso (_passphrase_) y permisos estrictos (`600`). Nunca se copia a los servidores.
     
 - **Clave pública:** Se deposita en el servidor remoto dentro del archivo `~/.ssh/authorized_keys` del usuario correspondiente.
-
-
-
 
 ```Bash
 # 1. Generar un par de claves Ed25519 en el equipo del administrador
@@ -298,10 +294,9 @@ chmod 700 ~/.ssh
 chmod 600 ~/.ssh/authorized_keys
 ```
 
-#### C. Bastionado del demonio SSH (`sshd_config`)
+**C. Bastionado del demonio SSH (`sshd_config`)**
 
 La configuración por defecto de OpenSSH prioriza la compatibilidad. Antes de exponer un servidor SSH en la DMZ o en la zona de gestión, debemos endurecer `/etc/ssh/sshd_config`:
-
 
 ```Plaintext
 # /etc/ssh/sshd_config — Configuración endurecida de producción
@@ -333,7 +328,7 @@ X11Forwarding no
 
 > **Regla de oro del administrador remoto:** Antes de reiniciar el servicio tras editar `sshd_config`, ejecuta siempre **`sudo sshd -t`** para validar la sintaxis y **mantén abierta tu sesión SSH actual** mientras pruebas a entrar desde una segunda terminal. Un error tipográfico al reiniciar `sshd` en un servidor remoto puede dejarte fuera del sistema.
 
-#### D. Servidor Bastión
+**D. Servidor Bastión**
 
 Volviendo al diseño perimetral del Punto 1: si una empresa tiene 30 servidores en la red interna, **nunca abriremos 30 puertos SSH hacia Internet**. En su lugar, desplegamos un único servidor altamente endurecido en la DMZ denominado **Servidor Bastión** o **_Jump Host_**.
 
@@ -368,7 +363,7 @@ Host bd-interna
 
 Con este archivo, basta escribir `ssh bd-interna`. **Ventaja crítica de seguridad:** Con `ProxyJump`, el túnel hacia el servidor interno se cifra de extremo a extremo desde el ordenador del administrador; el servidor bastión solo reenvía paquetes cifrados y **nunca tiene acceso a la clave privada ni al contenido de la sesión** (a diferencia de técnicas antiguas como copiar claves al bastión o abusar de _Agent Forwarding_).
 
-#### E. Redirección de puertos (_Port Forwarding_ / Túneles SSH)
+**E. Redirección de puertos (_Port Forwarding_ / Túneles SSH)**
 
 SSH no solo sirve para abrir terminales: permite encapsular cualquier conexión TCP dentro de un túnel cifrado. Existen tres modalidades clave:
 
@@ -399,15 +394,14 @@ SSH no solo sirve para abrir terminales: permite encapsular cualquier conexión 
 
 En entornos con servidores Windows Server o puestos de trabajo corporativos, la administración gráfica se realiza habitualmente mediante **RDP (Remote Desktop Protocol)**, que utiliza el puerto **3389 (TCP/UDP)**.
 
-#### El riesgo crítico de exponer RDP directamente a Internet
+**El riesgo crítico de exponer RDP directamente a Internet**
 
 Publicar el puerto `3389` directamente en el router o cortafuegos perimetral hacia Internet es una de las principales causas de infecciones por _ransomware_ en empresas:
 
 - Los bots automatizados escanean constantemente el puerto 3389 en busca de objetivos para lanzar ataques masivos de fuerza bruta y _credential stuffing_.
 - Históricamente, RDP ha sufrido vulnerabilidades críticas de ejecución remota de código previas a la autenticación (como _BlueKeep_, CVE-2019-0708).
-    
 
-#### Medidas obligatorias para asegurar el acceso gráfico remoto
+**Medidas obligatorias para asegurar el acceso gráfico remoto**
 
 1. **Endurecimiento del propio protocolo RDP (NLA y TLS):** Antes de permitir cualquier conexión RDP, incluso interna, debe estar habilitada la **Autenticación a Nivel de Red (NLA - _Network Level Authentication_)**. Sin NLA, el servidor Windows carga la pantalla de inicio de sesión gráfica completa antes de verificar quién es el usuario, consumiendo recursos (riesgo de DoS) y exponiendo la pila gráfica a vulnerabilidades. Con NLA, el cliente debe autenticarse previamente mediante CredSSP/TLS antes de iniciar la sesión remota.
     
