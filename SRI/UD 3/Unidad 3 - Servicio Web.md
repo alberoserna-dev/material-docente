@@ -205,7 +205,6 @@ El protocolo HTTP ha evolucionado para reducir la latencia y adaptarse a página
 
 En Ubuntu Server, Nginx está disponible directamente en los repositorios oficiales. El procedimiento de instalación sigue el flujo estándar de administración de paquetes con `apt`:
 
-
 ```Bash
 # 1. Actualizar el índice de paquetes
 sudo apt update
@@ -228,7 +227,6 @@ Si el servidor tiene activo el cortafuegos `ufw`, es necesario permitir el tráf
 |`Nginx HTTP`|`80/TCP`|Entornos de laboratorio o tráfico solo HTTP (UD5).|
 |`Nginx HTTPS`|`443/TCP`|Servidores que solo atienden tráfico cifrado.|
 |`Nginx Full`|`80/TCP` y `443/TCP`|Servidores en producción con redirección HTTP → HTTPS (UD6).|
-
 
 ```Bash
 # Listar perfiles disponibles y permitir HTTP
@@ -254,13 +252,11 @@ Como administradores, debemos dominar el ciclo de vida del demonio `nginx` con `
 
 Antes de ejecutar un `reload` o `restart`, **siempre** debemos validar la sintaxis de todos los archivos de configuración. Si falta un punto y coma (`;`) o una llave (`}`), `nginx -t` nos indicará exactamente el archivo y el número de línea del error sin tumbar el servicio en producción:
 
-
 ```Bash
 sudo nginx -t
 ```
 
 Salida esperada cuando todo es correcto:
-
 
 ```Plaintext
 nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
@@ -282,8 +278,6 @@ sudo ss -tlnp | grep nginx
 
 
 Salida típica:
-
-
 
 ```Plaintext
 LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1421,fd=6),("nginx",pid=1420,fd=6))
@@ -312,14 +306,22 @@ En sistemas basados en Debian/Ubuntu, Nginx organiza su configuración de forma 
 
 ![](Pasted%20image%2020261202084450.png)
 
+
 **Permisos y usuario `www-data`**
 
-Los procesos _worker_ de Nginx se ejecutan como el usuario sin privilegios **`www-data`** (grupo `www-data`). Por tanto:
+Los procesos *worker* de Nginx se ejecutan como el usuario sin privilegios **`www-data`** (grupo `www-data`). Por tanto:
+* Para servir un archivo, `www-data` necesita permiso de **lectura (`r`)** sobre el archivo y de **ejecución/paso (`x`)** sobre todos los directorios padres hasta llegar a él.
+* Si un archivo o carpeta dentro de `/var/www/` no tiene permisos adecuados para `www-data`, Nginx devolverá un error **`403 Forbidden`**.
 
-- Para servir un archivo, `www-data` necesita permiso de **lectura (`r`)** sobre el archivo y de **ejecución/paso (`x`)** sobre todos los directorios padres hasta llegar a él.
-    
-- Si un archivo o carpeta dentro de `/var/www/` no tiene permisos adecuados para `www-data`, Nginx devolverá un error **`403 Forbidden`**.
-    
+Cada vez que creemos una carpeta nueva para alojar una web, aplicaremos el propietario y los permisos estándar de lectura/ejecución:
+
+```bash
+# Asignar propietario y grupo al usuario del servidor web
+sudo chown -R www-data:www-data /var/www/tu_sitio/html
+
+# Asegurar permisos de lectura y paso (755: rwxr-xr-x)
+sudo chmod -R 755 /var/www/tu_sitio
+```
 
 ### 2.4. Jerarquía de bloques: `http`, `server` y `location`
 

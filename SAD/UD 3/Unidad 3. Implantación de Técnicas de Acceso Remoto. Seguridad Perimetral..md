@@ -372,7 +372,7 @@ Con este archivo, basta escribir `ssh bd-interna`. **Ventaja crítica de segurid
 
 SSH no solo sirve para abrir terminales: permite encapsular cualquier conexión TCP dentro de un túnel cifrado. Existen tres modalidades clave:
 
-1. **Redirección Local (_Local Port Forwarding_, `-L`):** Permite acceder desde nuestro equipo a un servicio interno que **no está expuesto al exterior** (por ejemplo, un panel web de monitorización o una base de datos que solo escucha en la LAN o en `127.0.0.1`).
+1. **Redirección Local (_Local Port Forwarding_, `-L`):** Permite acceder desde nuestro equipo a un servicio interno que **no está expuesto al exterior** (por ejemplo, un panel web de monitorización o una base de datos que solo escucha en la LAN o en `127.0.0.1`). "Local" no se refiere a dónde está el servidor de destino, sino a dónde se abre la puerta de entrada del túnel.
     
     - **Sintaxis:** `ssh -L [puerto_local]:[ip_destino_final]:[puerto_destino_final] usuario@bastion`
         
@@ -428,4 +428,189 @@ Publicar el puerto `3389` directamente en el router o cortafuegos perimetral hac
         
 
 ![](../../Pasted%20image%2020261130085054.png)
+
+## 3. Redes Privadas Virtuales (VPN) y Pasarelas de Acceso Remoto
+
+Cuando un teletrabajador necesita acceder de forma transparente a decenas de recursos internos o cuando una empresa necesita interconectar de forma permanente dos sedes físicas separadas por cientos de kilómetros, abrir túneles SSH por cada puerto deja de ser viable.
+
+Aquí entran en juego las **Redes Privadas Virtuales (VPN)**: tecnologías que extienden una red privada a través de una red pública e insegura (Internet), creando un túnel cifrado que permite a los equipos comunicarse como si estuvieran conectados físicamente al mismo _switch_ corporativo.
+
+### 3.1. Concepto de VPN: modalidades y comparativa frente a líneas dedicadas
+
+Una **VPN (_Virtual Private Network_)** encapsula y cifra paquetes de red originales dentro de nuevos paquetes que pueden viajar por Internet. Para lograrlo de forma segura, toda VPN profesional debe garantizar cuatro pilares criptográficos:
+
+- **Confidencialidad:** Cifrado simétrico de los datos en tránsito (AES-GCM, ChaCha20) para impedir la lectura mediante _sniffing_.
+    
+- **Integridad:** Códigos de autenticación de mensajes (HMAC / Poly1305) que garantizan que ningún paquete ha sido alterado en el camino.
+    
+- **Autenticación:** Verificación estricta de la identidad de los extremos (certificados X.509, claves públicas o claves precompartidas).
+    
+- **Protección contra repetición (_Anti-Replay_):** Números de secuencia que impiden a un atacante capturar paquetes cifrados y reenviarlos más tarde.
+
+
+**Modalidades de despliegue VPN**
+
+|**Característica**|**Remote Access (Acceso Remoto / Roadwarrior)**|**Site-to-Site (Sitio a Sitio)**|
+|---|---|---|
+|**Escenario típico**|Teletrabajadores, comerciales o administradores conectándose desde casa, hoteles o redes móviles.|Interconexión permanente entre la sede central y delegaciones, almacenes o redes _cloud_ (AWS/Azure).|
+|**Extremos del túnel**|Un **equipo cliente** (portátil/móvil con software cliente VPN) contra la **Pasarela VPN** de la empresa.|Dos **Pasarelas VPN / Routers perimetrales** conectados entre sí.|
+|**Transparencia**|El usuario debe iniciar sesión manualmente (habitualmente con MFA) cada vez que necesita entrar.|**Totalmente transparente** para los usuarios finales: el tráfico se enruta automáticamente entre sedes.|
+|**Direccionamiento**|El servidor asigna una IP virtual dinámica de un _pool_ VPN al cliente (ej. `10.8.0.6`).|Se enrutan subredes privadas completas entre sí (ej. `10.10.0.0/24` $\leftrightarrow$ `10.20.0.0/24`).|
+
+**Comparativa: VPN sobre Internet frente a Líneas Dedicadas**
+
+Históricamente, las empresas conectaban sus sedes alquilando **líneas dedicadas** o circuitos privados (como **MPLS**) a un operador de telecomunicaciones. Hoy en día, las VPN sobre Internet compiten directamente con ellas:
+
+|**Criterio**|**VPN sobre Internet**|**Línea Dedicada / MPLS**|
+|---|---|---|
+|**Coste**|Muy bajo (aprovecha cualquier conexión a Internet existente).|Muy elevado (cuota mensual fija por enlace y distancia).|
+|**Escalabilidad y rapidez**|Inmediata: desplegar una nueva sede o 50 teletrabajadores lleva horas.|Lenta: requiere obra civil o aprovisionamiento del operador (semanas/meses).|
+|**Seguridad (Cifrado)**|**Nativa y obligatoria** de extremo a extremo.|Aislamiento lógico a nivel de operador, pero **sin cifrado por defecto** (requiere cifrado adicional si se exige confidencialidad estricta).|
+|**Calidad de Servicio (QoS / Latencia)**|**Sin garantías (Best-Effort):** depende de la congestión de Internet.|**SLA garantizado:** ancho de banda dedicado, latencia baja y estable (crítico para VoIP o replicación síncrona).|
+
+### 3.2. VPN a nivel de red (Capa 3): IPSec y WireGuard
+
+Las VPN de Capa 3 operan directamente en el núcleo del sistema operativo (nivel IP), encapsulando paquetes IP completos. Son el estándar para enlaces _Site-to-Site_ y cada vez más populares en acceso remoto por su altísimo rendimiento.
+
+**A. IPSec (Internet Protocol Security)**
+
+IPSec no es un único protocolo, sino una **suite de estándares (IETF)** diseñada para asegurar comunicaciones IP. Su arquitectura se apoya en tres decisiones técnicas clave:
+
+1. **Protocolos de seguridad (AH vs. ESP):**
+    
+    - **AH (_Authentication Header_, protocolo IP 51):** Proporciona autenticación e integridad de la cabecera IP y los datos, pero **no cifra** el contenido. Además, al firmar la cabecera IP original, **se rompe si hay NAT** en el camino. Apenas se usa hoy en día.
+        
+    - **ESP (_Encapsulating Security Payload_, protocolo IP 50):** Es el estándar actual. Proporciona **cifrado (confidencialidad)**, integridad y autenticación. Además, soporta **NAT Traversal (NAT-T)** encapsulando ESP dentro de **UDP puerto 4500**.
+        
+2. **Modos de operación (Transporte vs. Túnel):**
+    
+    - **Modo Transporte:** Solo cifra la carga útil (_payload_) del paquete IP, manteniendo intacta la cabecera IP original. Se usa únicamente en comunicaciones directas **host a host** (extremo a extremo).
+        
+    - **Modo Túnel:** Cifra el **paquete IP completo** (incluida su cabecera original con IPs privadas) y le antepone una **nueva cabecera IP externa** con las IPs públicas de las pasarelas. Es el modo obligatorio para **VPN Site-to-Site**.
+        
+3. **Negociación de claves: IKEv2 (_Internet Key Exchange v2_, UDP 500 / 4500):** Antes de enviar datos por ESP, los dos extremos deben autenticarse y acordar algoritmos y claves simétricas (creando las **Asociaciones de Seguridad o SA**). **IKEv2** realiza esta negociación en dos fases rápidas (intercambio `IKE_SA_INIT` con Diffie-Hellman e `IKE_AUTH` para autenticación), soportando además reconexión rápida en dispositivos móviles (_MOBIKE_).
+
+**B. WireGuard: la VPN moderna de Capa 3**
+
+**WireGuard** ha revolucionado las VPN en los últimos años y está integrado de forma nativa en el **kernel de Linux** (desde la versión 5.6). Frente a las cientos de miles de líneas de código de IPSec u OpenVPN, WireGuard ocupa apenas ~4.000 líneas, lo que facilita enormemente su auditoría de seguridad.
+
+- **Criptografía fija y moderna (_Opinionated_):** No permite negociar algoritmos débiles o antiguos. Utiliza siempre **Curve25519** (intercambio de claves), **ChaCha20** (cifrado), **Poly1305** (autenticación) y **BLAKE2s** (hash).
+    
+- **Modelo de claves idéntico a SSH:** Cada nodo (_peer_) tiene una clave privada y una pública. No requiere una compleja infraestructura de certificados (PKI).
+    
+- **Silencioso por diseño (_Stealth_):** Opera sobre **UDP** (habitualmente `51820/UDP`). Si recibe un paquete de un equipo cuya clave pública no conoce, **no responde absolutamente nada** (ni siquiera un error), haciéndolo invisible ante escaneos de puertos.
+    
+- **_Cryptokey Routing_:** Asocia cada clave pública a las IPs internas permitidas (`AllowedIPs`).
+
+
+```Ini, TOML
+# Ejemplo de configuración en el servidor (/etc/wireguard/wg0.conf)
+[Interface]
+Address = 10.66.66.1/24
+ListenPort = 51820
+PrivateKey = <CLAVE_PRIVADA_DEL_SERVIDOR>
+
+# Cliente 1 (Portátil del administrador)
+[Peer]
+PublicKey = <CLAVE_PUBLICA_DEL_CLIENTE>
+AllowedIPs = 10.66.66.2/32
+```
+
+### 3.3. VPN a nivel de transporte/aplicación (Capa 4/7): SSL/TLS VPN y OpenVPN
+
+Las VPN basadas en **SSL/TLS** operan en espacio de usuario sobre los protocolos **TCP o UDP**. Su gran ventaja histórica es la **compatibilidad con cortafuegos restrictivos**: si una VPN SSL/TLS escucha en el puerto **443/TCP**, su tráfico se asemeja al de una navegación HTTPS normal y atraviesa sin problemas redes de hoteles, aeropuertos o cortafuegos corporativos que bloquean IPSec o WireGuard.
+
+**OpenVPN: arquitectura y modos de interfaz (`TUN` vs. `TAP`)**
+
+**OpenVPN** es la implementación de código abierto más extendida en entornos empresariales. Crea una interfaz de red virtual en el sistema operativo que puede trabajar en dos modos:
+
+- **Modo `TUN` (Capa 3 — Enrutado):** Crea un túnel IP punto a punto. Es el modo **recomendado en el 95 % de los casos** porque es mucho más eficiente y no propaga tráfico _broadcast_ innecesario por el túnel.
+    
+- **Modo `TAP` (Capa 2 — Puenteado / _Bridge_):** Emula una tarjeta Ethernet completa (tramas con direcciones MAC). Solo se usa si se necesitan protocolos antiguos no enrutables que dependan de _broadcast_ de capa 2.
+
+>Nota: Aunque OpenVPN soporta TCP/443 para atravesar cortafuegos estrictos, siempre que sea posible se recomienda configurarlo sobre **UDP/1194** para evitar el problema conocido como **TCP Meltdown** —retransmisiones duplicadas cuando se encapsula TCP dentro de otro túnel TCP—)._
+
+
+**Infraestructura de Clave Pública (PKI) y Certificados X.509**
+
+A diferencia de WireGuard, el despliegue profesional de OpenVPN se apoya en una **PKI (_Public Key Infrastructure_)** propia (habitualmente gestionada con **Easy-RSA**):
+
+1. **Autoridad de Certificación (CA):** Es la entidad raíz de confianza de la empresa (`ca.crt` y `ca.key`). Su clave privada **debe guardarse offline**; cualquiera que la posea podría emitir certificados válidos para entrar a la red.
+    
+2. **Certificado del Servidor (`server.crt` / `server.key`):** Firmado por la CA. Permite a los clientes verificar que realmente se están conectando al servidor VPN legítimo de la empresa.
+    
+3. **Certificados de Cliente (`empleado1.crt` / `empleado1.key`):** Cada usuario recibe su propio certificado único firmado por la CA.
+    
+4. **Lista de Revocación de Certificados (`CRL - crl.pem`):** Si un empleado abandona la empresa o le roban el portátil, el administrador revoca su certificado y actualiza la `CRL` en el servidor OpenVPN. El servidor rechazará instantáneamente ese certificado sin afectar al resto de trabajadores.
+
+![](../../Pasted%20image%2020261203082825.png)
+
+### 3.4. Diseño de una pasarela VPN (_VPN Gateway_): enrutamiento, NAT y control de acceso
+
+Instalar WireGuard u OpenVPN y lograr que el cliente haga `ping` a la IP virtual del servidor VPN (`10.8.0.1`) es solo la mitad del trabajo. Para que el cliente VPN pueda alcanzar los servidores reales de la **LAN interna** (por ejemplo, `10.0.20.50`), el servidor Linux debe comportarse como un **router y cortafuegos** (_VPN Gateway_).
+
+Esto exige configurar tres piezas fundamentales en el sistema operativo:
+
+1. **Activación del enrutamiento (_IP Forwarding_)**
+
+Por defecto, Linux descarta cualquier paquete que llegue por una interfaz (`wg0` o `tun0`) y vaya dirigido a una IP que no es suya (como la LAN en `eth1`). Debemos habilitar el reenvío de paquetes en el kernel:
+
+```Bash
+# Activación temporal inmediata
+sudo sysctl -w net.ipv4.ip_forward=1
+
+# Activación permanente en /etc/sysctl.d/99-vpn-forward.conf
+echo "net.ipv4.ip_forward = 1" | sudo tee /etc/sysctl.d/99-vpn-forward.conf
+sudo sysctl --system
+```
+
+2. **Enrutamiento de retorno o NAT (`MASQUERADE`)**
+
+Cuando un paquete del cliente VPN (`10.66.66.2`) llega al servidor interno de la LAN (`10.0.20.50`), el servidor interno necesita saber **por dónde devolver la respuesta**. Existen dos soluciones arquitectónicas:
+
+- **Opción A — Enrutamiento estático (Ideal en producción):** En el router principal de la LAN se añade una ruta estática indicando que la red `10.66.66.0/24` es alcanzable a través de la IP de la pasarela VPN. _Ventaja:_ Los logs de los servidores internos ven la IP VPN real de cada usuario (máxima trazabilidad).
+    
+- **Opción B — NAT de origen (`MASQUERADE`):** Si no tenemos control sobre el router de la LAN, la pasarela VPN traduce la IP del cliente VPN por su propia IP de la interfaz LAN (`eth1`):
+    
+    ```Bash
+    # Enmascarar el tráfico procedente de la red VPN al salir hacia la LAN (eth1)
+    sudo iptables -t nat -A POSTROUTING -s 10.66.66.0/24 -o eth1 -j MASQUERADE
+    ```
+
+3. **Control de acceso hacia la red interna (Política de Mínimo Privilegio)**
+
+Un error gravísimo y muy común es dar acceso total a toda la LAN a cualquier usuario que se conecte por VPN. Una pasarela VPN bien diseñada aplica **filtrado estricto en la cadena `FORWARD`** del cortafuegos:
+
+- **Split Tunneling vs. Full Tunneling:**
+    
+    - **_Full Tunnel_:** Todo el tráfico del cliente (incluida su navegación a Internet) pasa por la VPN corporativa. Mayor control y seguridad en Wi-Fis públicas, pero consume mucho ancho de banda en la sede.
+        
+    - **_Split Tunnel_:** Solo el tráfico dirigido a las subredes de la empresa (`10.0.20.0/24`) entra al túnel; el resto sale directamente por el Internet del usuario.
+        
+- **Reglas de cortafuegos (`FORWARD`):** Política por defecto `DROP` y apertura exclusiva por perfil de usuario/servicio:
+
+
+```Bash
+# 1. Permitir tráfico de retorno de conexiones ya establecidas
+sudo iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+# 2. Permitir al cliente VPN (10.66.66.2) acceder SOLO al servidor web interno (puerto 443)
+sudo iptables -A FORWARD -i wg0 -o eth1 -s 10.66.66.2 -d 10.0.20.50 -p tcp --dport 443 -j ACCEPT
+
+# 3. Bloquear cualquier otro intento hacia la LAN (si la política por defecto no es DROP)
+sudo iptables -A FORWARD -i wg0 -o eth1 -j DROP
+```
+
+![](../../Pasted%20image%2020261203083057.png)
+
+
+>[!NOTE] Ejercicio:
+>Para cada uno de estos escenarios justifica qué tecnología (IPSec, WireGuard u OpenVPN) y qué modalidad elegiríais:
+>
+>1. **Un comercial que viaja por aeropuertos y hoteles con Wi-Fis muy restrictivas** que bloquean todo salvo puertos web.
+>    
+>2. **Dos delegaciones fijas con routers corporativos Cisco/pfSense** que necesitan compartir subredes de forma transparente para los empleados.
+>    
+>3. **Un equipo de 5 administradores de sistemas en Linux** que necesitan máximo rendimiento, mínima latencia y simplicidad sin mantener una PKI.
+
 
