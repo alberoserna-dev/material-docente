@@ -416,3 +416,159 @@ server_tokens off;
 ```
 
 Tras recargar (`sudo systemctl reload nginx`), la cabecera pasará a mostrar únicamente `Server: nginx`.
+
+## 3. Ampliación de funcionalidades mediante módulos
+
+### 3.1. La arquitectura modular de Nginx: estáticos vs. dinámicos
+
+Al igual que otros servidores web, Nginx cuenta con un núcleo ligero al que se le añaden capacidades mediante **módulos** (compresión Gzip, proxy inverso, cifrado TLS, listados avanzados, monitorización, etc.).
+
+En Nginx existen **dos tipos de módulos**:
+
+1. **Módulos Estáticos:**
+   * **Integración:** Vienen compilados directamente dentro del propio binario principal `/usr/sbin/nginx`.
+   * **Activación:** Están siempre disponibles desde el primer momento; para utilizarlos basta con escribir sus directivas en los archivos de configuración.
+   * **Desactivación:** No se pueden eliminar ni desinstalar de forma independiente sin volver a compilar Nginx desde el código fuente.
+   * **Ejemplos habituales:** `ngx_http_core_module`, `ngx_http_gzip_module` y `ngx_http_stub_status_module`.
+
+1. **Módulos Dinámicos:**
+   * **Integración:** Se compilan por separado como librerías compartidas externas (archivos **`.so`** ubicados en `/usr/lib/nginx/modules/`).
+   * **Activación:** Se cargan en memoria al arrancar Nginx mediante la directiva **`load_module`** dentro del contexto `main`.
+   * **Desactivación:** Se pueden instalar, habilitar o desactivar en cualquier momento con `apt` o simplemente retirando su enlace simbólico en `/etc/nginx/modules-enabled/`.
+   * **Ejemplos habituales:** `libnginx-mod-http-fancyindex`, `libnginx-mod-http-headers-more-filter` y `libnginx-mod-http-geoip2`.
+
+> **Regla importante:** La directiva `load_module` **solo puede colocarse en el contexto `main`** (al principio de `/etc/nginx/nginx.conf`, fuera de `events` y de `http`). En Ubuntu, esto se gestiona automáticamente gracias a la línea `include /etc/nginx/modules-enabled/*.conf;` que ya viene al inicio de `nginx.conf`.
+
+![](Pasted%20image%2020261207102102.png)
+### 3.2. Inspección de módulos instalados (`nginx -V` y `modules-enabled`)
+
+Antes de instalar nada, un administrador debe saber qué módulos tiene ya disponibles su servidor.
+
+1. **Comprobar módulos compilados con `nginx -V`**
+
+A diferencia de `nginx -v` (en minúscula, que solo muestra la versión), **`nginx -V`** (en mayúscula) imprime todos los parámetros de compilación del binario:
+
+```Bash
+nginx -V
+```
+
+En la salida distinguiremos dos tipos de banderas:
+
+- **`--with-http_stub_status_module`**: Módulo **estático** integrado en el binario.
+    
+- **`--with-http_image_filter_module=dynamic`**: Módulo compilado como **dinámico**.
+
+Para comprobar rápidamente si un módulo concreto está disponible sin leer todo el bloque de texto, filtramos con `grep` (redirigiendo `stderr` con `2>&1`, ya que `nginx -V` escribe en la salida de error estándar):
+
+```Bash
+nginx -V 2>&1 | grep -o 'with-[a-z0-9_=-]*'
+```
+
+2. **Comprobar módulos dinámicos activos en Ubuntu**
+
+En Ubuntu Server, los módulos dinámicos instalados mediante `apt` crean automáticamente un archivo `.conf` en `/usr/share/nginx/modules-available/` y un enlace simbólico en `/etc/nginx/modules-enabled/`:
+
+```Bash
+# Listar los módulos dinámicos actualmente cargados
+ls -la /etc/nginx/modules-enabled/
+
+# Ver el contenido de un archivo de carga (ejemplo)
+cat /etc/nginx/modules-enabled/50-mod-http-fancyindex.conf
+```
+
+El contenido de estos archivos es una única línea con la directiva `load_module`:
+
+```Nginx
+load_module modules/ngx_http_fancyindex_module.so;
+```
+
+### 3.3. Instalación y configuración de un módulo dinámico real
+
+En Ubuntu podemos buscar todos los módulos dinámicos oficiales disponibles en los repositorios con:
+
+```Bash
+apt search libnginx-mod
+```
+
+### Caso práctico principal: `libnginx-mod-http-fancyindex`
+
+En el Bloque 2 vimos que `autoindex on;` genera un listado de archivos muy básico y poco estético. El módulo dinámico **FancyIndex** amplía esa funcionalidad permitiendo generar índices de directorios modernos, ordenables por nombre/tamaño/fecha y personalizables con cabeceras y pies de página HTML/CSS.
+
+**1. Instalación del módulo:**
+
+```Bash
+sudo apt update
+sudo apt install -y libnginx-mod-http-fancyindex
+```
+
+Al terminar la instalación, `apt` crea el enlace simbólico en `/etc/nginx/modules-enabled/`. Solo falta comprobar que aparece y recargar Nginx:
+
+```Bash
+ls /etc/nginx/modules-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**2. Configuración en un bloque `location`:**
+
+En `/etc/nginx/sites-available/default` (sustituyendo o ampliando la carpeta `/apuntes` del Bloque 2):
+
+```Nginx
+location /apuntes {
+    fancyindex on;                 # Activa el listado mejorado (sustituye a autoindex)
+    fancyindex_exact_size off;     # Muestra tamaños legibles (KB, MB) en lugar de bytes
+    fancyindex_localtime on;       # Usa la hora local del servidor
+    fancyindex_default_sort name;  # Orden inicial por nombre
+}
+```
+
+> **Alternativa muy usada en seguridad (_hardening_): `libnginx-mod-http-headers-more-filter`**
+> 
+> Mientras `server_tokens off;` oculta la versión pero sigue mostrando `Server: nginx`, el módulo dinámico `libnginx-mod-http-headers-more-filter` permite **eliminar o falsear por completo cualquier cabecera HTTP** de respuesta mediante directivas como `more_clear_headers Server;` o `more_set_headers "X-Servidor: ASIR-Lab";`.
+
+### 3.4. Monitorización básica: el módulo `ngx_http_stub_status_module`
+
+Para cumplir con las tareas de monitorización del servicio (**RA3.h**), Nginx incluye de serie (como módulo estático en Ubuntu) el módulo **`ngx_http_stub_status_module`**, que expone en tiempo real el estado de las conexiones y peticiones del servidor en una URL ligera de texto plano.
+
+1. **Verificar que el módulo está disponible**
+
+```Bash
+nginx -V 2>&1 | grep -o with-http_stub_status_module
+```
+
+Si devuelve `with-http_stub_status_module`, está listo para usarse sin instalar paquetes adicionales.
+
+2. **Activar el punto de monitorización**
+
+Añadimos un bloque `location` dedicado dentro de nuestro bloque `server` (por ejemplo, en `/etc/nginx/sites-available/default`):
+
+```Nginx
+location /nginx_status {
+    stub_status on;
+    access_log off;        # Evita llenar el access.log con las consultas de monitorización
+    allow 127.0.0.1;       # Permite consultar solo desde el propio servidor
+    deny all;              # Bloquea el acceso externo (se profundizará en el Bloque 5)
+}
+```
+
+> **Nota de seguridad:** Nunca debe dejarse `/nginx_status` abierto a todo Internet, ya que expone información operativa sobre la carga real del servidor. En el laboratorio podemos añadir una línea `allow <IP_CLIENTE>;` temporalmente si queremos verlo desde el navegador del equipo cliente.
+
+3. **Interpretación de las métricas de `stub_status`**
+
+Al consultar `curl [http://127.0.0.1/nginx_status](http://127.0.0.1/nginx_status)`, Nginx devuelve una salida con este formato:
+
+```Plaintext
+Active connections: 2
+server accepts handled requests
+ 48 48 112
+Reading: 0 Writing: 1 Waiting: 1
+```
+
+|**Métrica**|**Significado técnico**|**Qué nos indica como administradores**|
+|---|---|---|
+|**`Active connections`**|Número total de conexiones abiertas actualmente (incluyendo las _Keep-Alive_ en espera).|Carga concurrente en ese instante. Debe ser igual a `Reading + Writing + Waiting`.|
+|**`accepts`**|Total acumulado de conexiones TCP aceptadas desde que arrancó Nginx.|Volumen histórico de conexiones entrantes.|
+|**`handled`**|Total de conexiones gestionadas correctamente.|**Debe ser igual a `accepts`.** Si es menor, el servidor ha alcanzado algún límite (p. ej., `worker_connections`) y está rechazando clientes.|
+|**`requests`**|Total de peticiones HTTP atendidas.|Suele ser mayor que `handled` gracias a las conexiones persistentes (_Keep-Alive_, varias peticiones por conexión).|
+|**`Reading`**|Conexiones en las que Nginx está leyendo las cabeceras de la petición del cliente.|Valor alto sostenido puede indicar clientes lentos o un ataque tipo _Slowloris_.|
+|**`Writing`**|Conexiones en las que Nginx está enviando la respuesta de vuelta al cliente.|Indica trabajo activo sirviendo archivos o esperando a un _backend_.|
+|**`Waiting`**|Conexiones _Keep-Alive_ inactivas esperando una nueva petición del cliente.|Es normal que sea el valor más alto en un servidor sano con tráfico web.|

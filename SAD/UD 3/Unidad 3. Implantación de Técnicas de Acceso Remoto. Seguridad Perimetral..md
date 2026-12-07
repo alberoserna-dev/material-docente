@@ -388,7 +388,7 @@ SSH no solo sirve para abrir terminales: permite encapsular cualquier conexión 
         
 3. **Redirección Dinámica (_Dynamic Port Forwarding_, `-D`):** Convierte la conexión SSH en un **proxy SOCKS5** local (`ssh -N -D 1080 admin@172.16.10.5`). Al configurar el navegador para usar `localhost:1080` como proxy SOCKS5, toda la navegación web sale cifrada a través del bastión, permitiendo alcanzar múltiples servidores web internos sin tener que crear un túnel `-L` para cada uno.
     
-![](../../Pasted%20image%2020261130084849.png)
+![](Pasted%20image%2020261130084849.png)
 
 ### 2.3. Acceso gráfico seguro: RDP sobre túneles seguros y pasarelas de escritorio remoto
 
@@ -421,7 +421,7 @@ Publicar el puerto `3389` directamente en el router o cortafuegos perimetral hac
     - **Pasarelas Web _Clientless_ (ej. Apache Guacamole):** Se despliegan en la DMZ y permiten al usuario conectarse desde un simple navegador web mediante **HTTPS**. La pasarela traduce internamente la sesión a RDP, SSH o VNC hacia los equipos de la LAN, centralizando el control de acceso, la autenticación multifactor (MFA) y la grabación en vídeo de sesiones administrativas para auditoría.
         
 
-![](../../Pasted%20image%2020261130085054.png)
+![](Pasted%20image%2020261130085054.png)
 
 ## 3. Redes Privadas Virtuales (VPN) y Pasarelas de Acceso Remoto
 
@@ -537,7 +537,7 @@ A diferencia de WireGuard, el despliegue profesional de OpenVPN se apoya en una 
     
 4. **Lista de Revocación de Certificados (`CRL - crl.pem`):** Si un empleado abandona la empresa o le roban el portátil, el administrador revoca su certificado y actualiza la `CRL` en el servidor OpenVPN. El servidor rechazará instantáneamente ese certificado sin afectar al resto de trabajadores.
 
-![](../../Pasted%20image%2020261203082825.png)
+![](Pasted%20image%2020261203082825.png)
 
 ### 3.4. Diseño de una pasarela VPN (_VPN Gateway_): enrutamiento, NAT y control de acceso
 
@@ -595,7 +595,7 @@ sudo iptables -A FORWARD -i wg0 -o eth1 -s 10.66.66.2 -d 10.0.20.50 -p tcp --dpo
 sudo iptables -A FORWARD -i wg0 -o eth1 -j DROP
 ```
 
-![](../../Pasted%20image%2020261203083057.png)
+![](Pasted%20image%2020261203083057.png)
 
 
 >[!NOTE] Ejercicio:
