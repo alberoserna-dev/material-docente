@@ -591,7 +591,7 @@ Existen tres formas de distinguir qué sitio web solicita el cliente:
 
 ### 4.2. Cómo decide Nginx qué sitio entregar
 
-Cuando un navegador accede a `[http://intranet.asir.local](http://intranet.asir.local)`, ocurren dos pasos consecutivos:
+Cuando un navegador accede a `http://intranet.asir.local`, ocurren dos pasos consecutivos:
 
 1. **Resolución DNS:** El cliente pregunta al servidor DNS qué IP corresponde a `intranet.asir.local` y recibe `192.168.50.20`.
     
@@ -750,30 +750,175 @@ sudo named-checkzone asir.local /etc/bind/db.asir.local
 sudo systemctl reload bind9
 ```
 
-### 4.5. Verificación y diagnóstico (_Troubleshooting_)
+## 5. Control de acceso, autenticación e introducción a HTTPS
 
-Para aislar fallos (saber si el problema está en el DNS o en Nginx), sigue siempre este orden de comprobación:
+### 5.1. Control de acceso basado en IP (`allow` / `deny`)
 
-1. **Verificar primero la resolución DNS:**
+Nginx permite restringir el acceso a un sitio completo o a una ruta concreta (`location`) filtrando por la dirección IP o subred del cliente mediante las directivas **`allow`** y **`deny`**.
+
+Las reglas se evalúan **de arriba abajo** y Nginx aplica la **primera coincidencia**:
+
+```nginx
+location /admin {
+	allow 192.168.50.0/24; # Toda la red 192.168.50.1 - 192.168.50.254 
+	allow 10.0.0.0/8; # Rango privado completo 10.x.x.x 
+	allow 192.168.50.16/28; # Bloque de 16 direcciones (.16 a .31) 
+	allow 2001:db8::/32; # Subred IPv6 deny all; }
+```
+
+- Si una petición llega desde `192.168.50.15`, coincide con la segunda línea y entra (`200 OK`).
+- Si llega desde otra red, cae en `deny all;` y Nginx responde con **`403 Forbidden`**.
+
+### 5.2. Autenticación básica HTTP (_HTTP Basic Auth_)
+
+Cuando necesitas proteger una zona privada, independientemente de la IP del cliente, puedes exigir **usuario y contraseña** directamente desde Nginx usando el módulo estático `ngx_http_auth_basic_module`.
+
+**¿Cómo funciona el intercambio?**
+
+1. El cliente solicita `/privado`.
     
-    ```Bash
-    dig +short intranet.asir.local @192.168.50.10
-    dig +short www.tienda.asir.local @192.168.50.10
+2. Nginx responde con **`401 Unauthorized`** y la cabecera `WWW-Authenticate: Basic realm="Zona restringida"`.
+    
+3. El navegador muestra una ventana emergente pidiendo credenciales y reenvía la petición incluyendo la cabecera:
+    
+    ```http
+    Authorization: Basic dXN1YXJpbzpwYXNzd29yZA==
     ```
+
+> **Nota:** `HTTP Basic Auth` **no cifra** la contraseña; solo la codifica en **Base64**. Por ello, en producción **nunca debe usarse sobre HTTP plano**, sino siempre protegida dentro de un túnel **HTTPS**.  
+
+1. **Crear el archivo de contraseñas (`.htpasswd`)**
+
+Instalamos `apache2-utils` (paquete que incluye la herramienta `htpasswd`, compatible con Nginx):
+
+```Bash
+sudo apt update && sudo apt install -y apache2-utils
+```
+
+Creamos el archivo con el primer usuario usando **`-c`** (_create_):
+
+```Bash
+sudo htpasswd -c /etc/nginx/.htpasswd alumno1
+```
+
+Para añadir un **segundo usuario**, omitimos `-c` (si lo pones de nuevo, sobrescribirás el archivo y borrarás al primer usuario):
+
+```Bash
+sudo htpasswd /etc/nginx/.htpasswd alumno2
+```
+
+2. **Proteger la ruta en el _Server Block_**
+
+Añadimos las directivas dentro del bloque `location` del archivo sites-available correspondiente:
+
+```nginx
+location /privado {
+    auth_basic "Zona restringida - 2º ASIR";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+}
+```
+
+3. **Combinar control por IP y autenticación (`satisfy`)**
+
+Si usas `allow/deny` y `auth_basic` en el mismo `location`, la directiva **`satisfy`** decide cómo se combinan:
+
+- **`satisfy all;` (por defecto):** El cliente debe cumplir **ambas** condiciones (estar en la IP permitida **Y** autenticarse).
     
-    Ambos deben resolver a `192.168.50.20`.
+- **`satisfy any;`:** Basta con cumplir **una** de las dos (por ejemplo: desde la red local entras directo, y desde fuera te pide contraseña).
+
+```nginx
+location /privado {
+    satisfy any;
+
+    allow 192.168.50.0/24;
+    deny all;
+
+    auth_basic "Acceso externo restringido";
+    auth_basic_user_file /etc/nginx/.htpasswd;
+}
+```
+
+### 5.3. Introducción a HTTPS y TLS
+
+El protocolo **HTTP** transmite toda la información en **texto plano** (contraseñas, formularios, _cookies_ y páginas). Cualquier equipo en la misma red o un atacante intermedio puede capturar el tráfico y leerlo directamente.
+
+**HTTPS** (_HTTP Secure_) no es un protocolo distinto, sino **HTTP encapsulado sobre TLS**. Aporta tres garantías fundamentales:
+
+1. **Confidencialidad (cifrado):** Nadie en la red puede leer el contenido de la comunicación.
     
-1. **Probar los _Server Blocks_ independientemente del DNS (truco de `curl`):** Incluso antes de tocar el DNS o `/etc/hosts`, puedes inyectar la cabecera `Host` manualmente para verificar que Nginx enruta bien cada bloque:
+2. **Integridad:** Garantiza que los datos no han sido alterados en tránsito.
     
-    ```Bash
-    curl -H "Host: intranet.asir.local" http://192.168.50.20
-    curl -H "Host: tienda.asir.local" http://192.168.50.20
-    ```
+3. **Autenticación:** Mediante un **certificado digital**, el servidor demuestra su identidad al cliente.
+
+| **Característica**             | **HTTP**                  | **HTTPS**                                   |
+| ------------------------------ | ------------------------- | ------------------------------------------- |
+| **Puerto por defecto**         | `80/TCP`                  | `443/TCP`                                   |
+| **Cifrado**                    | Ninguno (texto claro)     | TLS 1.2 / TLS 1.3                           |
+| **Certificado digital**        | No requiere               | Obligatorio (clave pública + clave privada) |
+| **Protección de `Basic Auth`** | Inseguro (Base64 visible) | Seguro (cabeceras cifradas)                 |
+
+![](Pasted%20image%2020261215144935.png)
+
+### 5.4. Configuración de HTTPS en Nginx
+
+1. **Generar el par de claves y el certificado con OpenSSL**
+
+```shell
+sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout /etc/ssl/private/intranet.key \
+  -out /etc/ssl/certs/intranet.crt \
+  -subj "/C=ES/ST=Alicante/L=Elche/O=ASIR/CN=intranet.asir.local"
+```
+
+- **`-x509`:** Genera un certificado autofirmado.
     
-1. **Comprobar los _logs_ independientes de cada sitio:**
+- **`-nodes`:** No cifra la clave privada con contraseña (imprescindible para que Nginx pueda arrancar automáticamente sin pedir clave al reiniciar).
     
-    ```Bash
-    sudo tail -n 5 /var/log/nginx/intranet.access.log
-    sudo tail -n 5 /var/log/nginx/tienda.access.log
-    ```
+- **`-keyout` / `-out`:** Rutas estándar en Debian/Ubuntu para la clave privada (`.key`, permisos restringidos a `root`) y el certificado público (`.crt`).
+
+2. **Configurar el bloque `server` en el puerto 443 y redirigir HTTP → HTTPS**
+
+En `/etc/nginx/sites-available/intranet.asir.local`, dejamos el puerto 80 únicamente para **redirigir permanentemente (`301`)** todo el tráfico hacia HTTPS, y servimos la web real en el puerto 443:
+
+```nginx
+# Redirección automática de HTTP (80) a HTTPS (443)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name intranet.asir.local www.intranet.asir.local;
+
+    return 301 https://$host$request_uri;
+}
+
+# Sitio seguro en HTTPS (443)
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name intranet.asir.local www.intranet.asir.local;
+
+    ssl_certificate     /etc/ssl/certs/intranet.crt;
+    ssl_certificate_key /etc/ssl/private/intranet.key;
+
+    # Solo protocolos TLS seguros (descarta SSLv3, TLS 1.0 y 1.1)
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    root /var/www/intranet.asir.local/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location /privado {
+        auth_basic "Zona restringida - 2º ASIR";
+        auth_basic_user_file /etc/nginx/.htpasswd;
+    }
+}
+```
+
+Validamos y recargamos Nginx:
+
+```Bash
+sudo nginx -t && sudo systemctl reload nginx
+```
 
