@@ -572,3 +572,420 @@ Reading: 0 Writing: 1 Waiting: 1
 |**`Reading`**|Conexiones en las que Nginx está leyendo las cabeceras de la petición del cliente.|Valor alto sostenido puede indicar clientes lentos o un ataque tipo _Slowloris_.|
 |**`Writing`**|Conexiones en las que Nginx está enviando la respuesta de vuelta al cliente.|Indica trabajo activo sirviendo archivos o esperando a un _backend_.|
 |**`Waiting`**|Conexiones _Keep-Alive_ inactivas esperando una nueva petición del cliente.|Es normal que sea el valor más alto en un servidor sano con tráfico web.|
+
+## 4. Sitios virtuales (_Server Blocks_) e integración con DNS
+
+### 4.1. ¿Qué es el alojamiento virtual (_Virtual Hosting_)?
+
+En producción resulta inviable dedicar un servidor físico o una máquina virtual distinta a cada página web. El **alojamiento virtual (_Virtual Hosting_)** permite que una única instancia de Nginx sirva múltiples sitios web totalmente independientes —con sus propios archivos, dominios, registros (_logs_) y reglas de seguridad— compartiendo el mismo sistema operativo y hardware.
+
+Mientras que en Apache esta funcionalidad se denomina _Virtual Hosts_, en Nginx se configura mediante los bloques **`server { ... }`** independientes que ya conocemos llamados **Server Blocks**.
+Existen tres formas de distinguir qué sitio web solicita el cliente:
+
+| **Tipo de Virtual Hosting**         | **Criterio de diferenciación**    | **Ejemplo de acceso**                                          | **Uso habitual**                                                             |
+| ----------------------------------- | --------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| **Basado en nombre (_Name-based_)** | Cabecera HTTP `Host` (el dominio) | `http://intranet.asir.local`<br><br>`http://tienda.asir.local` | **Estándar actual.** Permite cientos de webs en una sola IP y puerto 80/443. |
+| **Basado en IP (_IP-based_)**       | Dirección IP de destino           | `http://192.168.50.20`<br><br>`http://192.168.50.21`           | Entornos legacy o redes segmentadas con varias interfaces/IPs.               |
+| **Basado en puerto (_Port-based_)** | Puerto TCP de destino             | `http://192.168.50.20:8080`<br><br>`http://192.168.50.20:8081` | Paneles internos, entornos de desarrollo o pruebas rápidas.                  |
+
+### 4.2. Cómo decide Nginx qué sitio entregar
+
+Cuando un navegador accede a `http://intranet.asir.local`, ocurren dos pasos consecutivos:
+
+1. **Resolución DNS:** El cliente pregunta al servidor DNS qué IP corresponde a `intranet.asir.local` y recibe `192.168.50.20`.
+    
+2. **Petición HTTP con cabecera `Host`:** El cliente abre una conexión TCP contra `192.168.50.20:80` y envía obligatoriamente la cabecera `Host`:
+    
+    ```http
+    GET / HTTP/1.1
+    Host: intranet.asir.local
+    User-Agent: Mozilla/5.0 ...
+    ```
+
+Nginx lee esa cabecera `Host` y la compara con la directiva **`server_name`** de todos los bloques `server` que escuchen en ese puerto, siguiendo este orden estricto de prioridad:
+
+1. **Coincidencia exacta:** `server_name intranet.asir.local;`
+    
+2. **Comodín más largo al principio:** `server_name *.asir.local;`
+    
+3. **Comodín más largo al final:** `server_name intranet.*;`
+    
+4. **Primera expresión regular que coincida:** `server_name ~^web[0-9]+\.asir\.local$;`
+    
+5. **Sitio por defecto (`default_server`):** Si ningún `server_name` coincide (por ejemplo, al entrar directamente por IP), Nginx entrega el bloque marcado con `listen 80 default_server;` (o el primer bloque cargado alfabéticamente si ninguno lleva esa marca).
+
+> **Buena práctica de _hardening_:** En producción, suele definirse un bloque `default_server` específico que devuelva `return 444;` (código interno de Nginx que cierra la conexión sin respuesta) para evitar que peticiones directas a la IP o a dominios mal apuntados acaben mostrando la web de otro cliente.
+
+### 4.3. Creación y activación de _Server Blocks_ en Nginx
+
+En sistemas Debian/Ubuntu, la administración limpia de sitios virtuales separa la **estructura de archivos web** (en `/var/www/`) de la **configuración** (en `/etc/nginx/sites-available/` y `/etc/nginx/sites-enabled/`).
+
+Supongamos que queremos alojar dos sitios en el mismo servidor (`192.168.50.20`): `intranet.asir.local` y `tienda.asir.local`.
+
+1. **Crear los directorios raíz (_Document Root_) y contenido inicial**
+
+```Bash
+sudo mkdir -p /var/www/intranet.asir.local/html
+sudo mkdir -p /var/www/tienda.asir.local/html
+```
+
+Creamos una página de prueba distinta en cada sitio para verificar luego que Nginx discrimina correctamente:
+
+```Bash
+echo "<h1>Intranet Corporativa - 2º ASIR</h1>" | sudo tee /var/www/intranet.asir.local/html/index.html
+echo "<h1>Tienda Online - 2º ASIR</h1>" | sudo tee /var/www/tienda.asir.local/html/index.html
+```
+
+Aplicamos el propietario y permisos estándar de forma recursiva:
+
+```Bash
+sudo chown -R www-data:www-data /var/www/intranet.asir.local /var/www/tienda.asir.local
+sudo chmod -R 755 /var/www/intranet.asir.local /var/www/tienda.asir.local
+```
+
+2. **Definir cada _Server Block_ en `/etc/nginx/sites-available/`**
+
+Cada sitio debe tener su propio archivo de configuración (nombrado como el dominio) y, como buena práctica, **sus propios archivos de registro (`access_log` y `error_log`)** para facilitar la auditoría y el diagnóstico de incidencias.
+
+Archivo `/etc/nginx/sites-available/intranet.asir.local`:
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+
+    server_name intranet.asir.local www.intranet.asir.local;
+
+    root /var/www/intranet.asir.local/html;
+    index index.html index.htm;
+
+    access_log /var/log/nginx/intranet.access.log;
+    error_log  /var/log/nginx/intranet.error.log;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+```
+
+Archivo `/etc/nginx/sites-available/tienda.asir.local`:
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+
+    server_name tienda.asir.local www.tienda.asir.local;
+
+    root /var/www/tienda.asir.local/html;
+    index index.html index.htm;
+
+    access_log /var/log/nginx/tienda.access.log;
+    error_log  /var/log/nginx/tienda.error.log;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+```
+
+> **Atención:** Solo **un** bloque `server` en todo Nginx puede llevar el parámetro `default_server` para un mismo par `IP:puerto`. Si lo duplicas en dos archivos distintos, `nginx -t` devolverá error.
+
+3. **Activar los sitios mediante enlaces simbólicos**
+
+Nginx solo carga lo que existe dentro de `/etc/nginx/sites-enabled/`. Creamos los enlaces simbólicos usando **siempre rutas absolutas** (una ruta relativa genera enlaces rotos):
+
+```Bash
+sudo ln -s /etc/nginx/sites-available/intranet.asir.local /etc/nginx/sites-enabled/
+sudo ln -s /etc/nginx/sites-available/tienda.asir.local /etc/nginx/sites-enabled/
+```
+
+4. **Validar sintaxis y recargar el servicio**
+
+```Bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+![[Pasted image 20261214092149.png]]
+
+### 4.4. Integración con el servicio DNS
+
+Un _Server Block_ basado en nombre es inútil si los clientes no son capaces de traducir `intranet.asir.local` y `tienda.asir.local` a la IP del servidor web (`192.168.50.20`).
+
+**Opción A: Resolución estática local (`/etc/hosts`) — Solo pruebas rápidas**
+
+Útil para validar desde una única máquina cliente antes de desplegar el DNS, pero **inviable en una red real** porque obligaría a editar el archivo equipo por equipo.
+
+  
+
+- En Linux (`/etc/hosts`) o Windows (`C:\Windows\System32\drivers\etc\hosts`):
+    
+    ```Plaintext
+    192.168.50.20   intranet.asir.local www.intranet.asir.local
+    192.168.50.20   tienda.asir.local www.tienda.asir.local
+    ```
+
+**Opción B: Integración real en BIND9 (zona directa)**
+
+En nuestra infraestructura de red (conectando con las unidades de DNS), la resolución se centraliza añadiendo registros **`A`** (para los nombres principales) y **`CNAME`** (para los alias `www`) en el archivo de zona directa del servidor DNS (por ejemplo, `/etc/bind/db.asir.local`):
+
+```DNS
+; --- Registros de servidores web (Server Blocks en 192.168.50.20) ---
+intranet        IN  A       192.168.50.20
+www.intranet    IN  CNAME   intranet.asir.local.
+
+tienda          IN  A       192.168.50.20
+www.tienda      IN  CNAME   tienda.asir.local.
+```
+
+> **No olvides el punto final (`.`)** en el destino de los registros `CNAME` (`intranet.asir.local.`), ni incrementar el número de **`Serial`** en el registro `SOA` si trabajas con un DNS secundario.
+
+Validamos la zona y recargamos BIND9:
+
+```Bash
+sudo named-checkzone asir.local /etc/bind/db.asir.local
+sudo systemctl reload bind9
+```
+
+### 4.5. Verificación y diagnóstico (_Troubleshooting_)
+
+Para aislar fallos (saber si el problema está en el DNS o en Nginx), sigue siempre este orden de comprobación:
+
+1. **Verificar primero la resolución DNS:**
+    
+    ```Bash
+    dig +short intranet.asir.local @192.168.50.10
+    dig +short www.tienda.asir.local @192.168.50.10
+    ```
+    
+    Ambos deben resolver a `192.168.50.20`.
+    
+1. **Probar los _Server Blocks_ independientemente del DNS (truco de `curl`):** Incluso antes de tocar el DNS o `/etc/hosts`, puedes inyectar la cabecera `Host` manualmente para verificar que Nginx enruta bien cada bloque:
+    
+    ```Bash
+    curl -H "Host: intranet.asir.local" http://192.168.50.20
+    curl -H "Host: tienda.asir.local" http://192.168.50.20
+    ```
+    
+1. **Comprobar los _logs_ independientes de cada sitio:**
+    
+    ```Bash
+    sudo tail -n 5 /var/log/nginx/intranet.access.log
+    sudo tail -n 5 /var/log/nginx/tienda.access.log
+    ```
+
+**Errores frecuentes a revisar**
+
+- **Se carga siempre el sitio por defecto:** El nombre en `server_name` tiene una errata, falta el enlace simbólico en `sites-enabled/` o no se ejecutó `systemctl reload nginx`.
+    
+- **`nginx -t` falla con `duplicate default_server`:** Más de un archivo en `sites-enabled/` contiene `default_server` en la directiva `listen`.
+    
+- **Enlace simbólico roto (aparece en rojo en `ls -la /etc/nginx/sites-enabled/`):** Se creó `ln -s` con ruta relativa en lugar de ruta absoluta.
+    
+- **`curl` resuelve bien con `-H "Host: ..."`, pero el navegador no encuentra el sitio:** Nginx está perfecto; el fallo está en la configuración DNS del cliente o en la zona de BIND9.
+
+## 4. Sitios virtuales (_Server Blocks_) e integración con DNS
+
+### 4.1. ¿Qué es el alojamiento virtual (_Virtual Hosting_)?
+
+En producción resulta inviable dedicar un servidor físico o una máquina virtual distinta a cada página web. El **alojamiento virtual (_Virtual Hosting_)** permite que una única instancia de Nginx sirva múltiples sitios web totalmente independientes —con sus propios archivos, dominios, registros (_logs_) y reglas de seguridad— compartiendo el mismo sistema operativo y hardware.
+
+Mientras que en Apache esta funcionalidad se denomina _Virtual Hosts_, en Nginx se configura mediante los bloques **`server { ... }`** independientes que ya conocemos llamados **Server Blocks**.
+
+Existen tres formas de distinguir qué sitio web solicita el cliente:
+
+| **Tipo de Virtual Hosting**         | **Criterio de diferenciación**    | **Ejemplo de acceso**                                          | **Uso habitual**                                                             |
+| ----------------------------------- | --------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| **Basado en nombre (_Name-based_)** | Cabecera HTTP `Host` (el dominio) | `http://intranet.asir.local`<br><br>`http://tienda.asir.local` | **Estándar actual.** Permite cientos de webs en una sola IP y puerto 80/443. |
+| **Basado en IP (_IP-based_)**       | Dirección IP de destino           | `http://192.168.50.20`<br><br>`http://192.168.50.21`           | Entornos legacy o redes segmentadas con varias interfaces/IPs.               |
+| **Basado en puerto (_Port-based_)** | Puerto TCP de destino             | `http://192.168.50.20:8080`<br><br>`http://192.168.50.20:8081` | Paneles internos, entornos de desarrollo o pruebas rápidas.                  |
+
+### 4.2. Cómo decide Nginx qué sitio entregar
+
+Cuando un navegador accede a `[http://intranet.asir.local](http://intranet.asir.local)`, ocurren dos pasos consecutivos:
+
+1. **Resolución DNS:** El cliente pregunta al servidor DNS qué IP corresponde a `intranet.asir.local` y recibe `192.168.50.20`.
+    
+2. **Petición HTTP con cabecera `Host`:** El cliente abre una conexión TCP contra `192.168.50.20:80` y envía obligatoriamente la cabecera `Host`:
+    
+    ```http
+    GET / HTTP/1.1
+    Host: intranet.asir.local
+    User-Agent: Mozilla/5.0 ...
+    ```
+
+Nginx lee esa cabecera `Host` y la compara con la directiva **`server_name`** de todos los bloques `server` que escuchen en ese puerto, siguiendo este orden estricto de prioridad:
+
+1. **Coincidencia exacta:** `server_name intranet.asir.local;`
+    
+2. **Comodín más largo al principio:** `server_name *.asir.local;`
+    
+3. **Comodín más largo al final:** `server_name intranet.*;`
+    
+4. **Primera expresión regular que coincida:** `server_name ~^web[0-9]+\.asir\.local$;`
+    
+5. **Sitio por defecto (`default_server`):** Si ningún `server_name` coincide (por ejemplo, al entrar directamente por IP), Nginx entrega el bloque marcado con `listen 80 default_server;` (o el primer bloque cargado alfabéticamente si ninguno lleva esa marca).
+
+> **Buena práctica de _hardening_:** En producción, suele definirse un bloque `default_server` específico que devuelva `return 444;` (código interno de Nginx que cierra la conexión sin respuesta) para evitar que peticiones directas a la IP o a dominios mal apuntados acaben mostrando la web de otro cliente.
+
+
+### 4.3. Creación y activación de _Server Blocks_ en Nginx
+
+En sistemas Debian/Ubuntu, la administración limpia de sitios virtuales separa la **estructura de archivos web** (en `/var/www/`) de la **configuración** (en `/etc/nginx/sites-available/` y `/etc/nginx/sites-enabled/`).
+
+  
+
+Supongamos que queremos alojar dos sitios en el mismo servidor (`192.168.50.20`): `intranet.asir.local` y `tienda.asir.local`.
+
+1. **Crear los directorios raíz (_Document Root_) y contenido inicial**
+
+```Bash
+sudo mkdir -p /var/www/intranet.asir.local/html
+sudo mkdir -p /var/www/tienda.asir.local/html
+```
+
+Creamos una página de prueba distinta en cada sitio para verificar luego que Nginx discrimina correctamente:
+
+```Bash
+echo "<h1>Intranet Corporativa - 2º ASIR</h1>" | sudo tee /var/www/intranet.asir.local/html/index.html
+echo "<h1>Tienda Online - 2º ASIR</h1>" | sudo tee /var/www/tienda.asir.local/html/index.html
+```
+
+Aplicamos el propietario y permisos estándar de forma recursiva:
+
+```Bash
+sudo chown -R www-data:www-data /var/www/intranet.asir.local /var/www/tienda.asir.local
+sudo chmod -R 755 /var/www/intranet.asir.local /var/www/tienda.asir.local
+```
+
+2. **Definir cada _Server Block_ en `/etc/nginx/sites-available/`**
+
+Cada sitio debe tener su propio archivo de configuración (nombrado como el dominio) y, como buena práctica, **sus propios archivos de registro (`access_log` y `error_log`)** para facilitar la auditoría y el diagnóstico de incidencias.
+
+Archivo `/etc/nginx/sites-available/intranet.asir.local`:
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+
+    server_name intranet.asir.local www.intranet.asir.local;
+
+    root /var/www/intranet.asir.local/html;
+    index index.html index.htm;
+
+    access_log /var/log/nginx/intranet.access.log;
+    error_log  /var/log/nginx/intranet.error.log;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+```
+
+Archivo `/etc/nginx/sites-available/tienda.asir.local`:
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+
+    server_name tienda.asir.local www.tienda.asir.local;
+
+    root /var/www/tienda.asir.local/html;
+    index index.html index.htm;
+
+    access_log /var/log/nginx/tienda.access.log;
+    error_log  /var/log/nginx/tienda.error.log;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+```
+
+> **Atención:** Solo **un** bloque `server` en todo Nginx puede llevar el parámetro `default_server` para un mismo par `IP:puerto`. Si lo duplicas en dos archivos distintos, `nginx -t` devolverá error.
+
+3. **Activar los sitios mediante enlaces simbólicos**
+
+Nginx solo carga lo que existe dentro de `/etc/nginx/sites-enabled/`. Creamos los enlaces simbólicos usando **siempre rutas absolutas** (una ruta relativa genera enlaces rotos):
+
+```Bash
+sudo ln -s /etc/nginx/sites-available/intranet.asir.local /etc/nginx/sites-enabled/
+sudo ln -s /etc/nginx/sites-available/tienda.asir.local /etc/nginx/sites-enabled/
+```
+
+4. **Validar sintaxis y recargar el servicio**
+
+```Bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+![](Pasted%20image%2020261215102151.png)
+### 4.4. Integración con el servicio DNS
+
+Un _Server Block_ basado en nombre es inútil si los clientes no son capaces de traducir `intranet.asir.local` y `tienda.asir.local` a la IP del servidor web (`192.168.50.20`).
+
+**Opción A: Resolución estática local (`/etc/hosts`) — Solo pruebas rápidas**
+
+Útil para validar desde una única máquina cliente antes de desplegar el DNS, pero **inviable en una red real** porque obligaría a editar el archivo equipo por equipo.
+
+- En Linux (`/etc/hosts`) o Windows (`C:\Windows\System32\drivers\etc\hosts`):
+    
+    ```Plaintext
+    192.168.50.20   intranet.asir.local www.intranet.asir.local
+    192.168.50.20   tienda.asir.local www.tienda.asir.local
+    ```
+
+**Opción B: Integración real en BIND9 (zona directa)**
+
+En nuestra infraestructura de red (conectando con las unidades de DNS), la resolución se centraliza añadiendo registros **`A`** (para los nombres principales) y **`CNAME`** (para los alias `www`) en el archivo de zona directa del servidor DNS (por ejemplo, `/etc/bind/db.asir.local`):
+
+```DNS Zone file
+; --- Registros de servidores web (Server Blocks en 192.168.50.20) ---
+intranet        IN  A       192.168.50.20
+www.intranet    IN  CNAME   intranet.asir.local.
+
+tienda          IN  A       192.168.50.20
+www.tienda      IN  CNAME   tienda.asir.local.
+```
+
+> **No olvides el punto final (`.`)** en el destino de los registros `CNAME` (`intranet.asir.local.`), ni incrementar el número de **`Serial`** en el registro `SOA` si trabajas con un DNS secundario.
+
+
+Validamos la zona y recargamos BIND9:
+
+```Bash
+sudo named-checkzone asir.local /etc/bind/db.asir.local
+sudo systemctl reload bind9
+```
+
+### 4.5. Verificación y diagnóstico (_Troubleshooting_)
+
+Para aislar fallos (saber si el problema está en el DNS o en Nginx), sigue siempre este orden de comprobación:
+
+1. **Verificar primero la resolución DNS:**
+    
+    ```Bash
+    dig +short intranet.asir.local @192.168.50.10
+    dig +short www.tienda.asir.local @192.168.50.10
+    ```
+    
+    Ambos deben resolver a `192.168.50.20`.
+    
+1. **Probar los _Server Blocks_ independientemente del DNS (truco de `curl`):** Incluso antes de tocar el DNS o `/etc/hosts`, puedes inyectar la cabecera `Host` manualmente para verificar que Nginx enruta bien cada bloque:
+    
+    ```Bash
+    curl -H "Host: intranet.asir.local" http://192.168.50.20
+    curl -H "Host: tienda.asir.local" http://192.168.50.20
+    ```
+    
+1. **Comprobar los _logs_ independientes de cada sitio:**
+    
+    ```Bash
+    sudo tail -n 5 /var/log/nginx/intranet.access.log
+    sudo tail -n 5 /var/log/nginx/tienda.access.log
+    ```
+
