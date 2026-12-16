@@ -392,7 +392,7 @@ Dentro de un bloque `server` y sus bloques `location`, estas son las seis direct
 
 **Cómo resuelve Nginx una petición con `root` y `try_files`**
 
-Si un cliente pide `[http://192.168.10.10/docs/manual.pdf](http://192.168.10.10/docs/manual.pdf)` y tenemos `root /var/www/html;`:
+Si un cliente pide `http://192.168.10.10/docs/manual.pdf` y tenemos `root /var/www/html;`:
 
 1. Nginx construye la ruta física: `/var/www/html` + `/docs/manual.pdf` = `/var/www/html/docs/manual.pdf`.
     
@@ -922,3 +922,149 @@ Validamos y recargamos Nginx:
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
+## 6. Monitorización y análisis de registros (_logs_)
+
+### 6.1. Tipos de registros en Nginx (`access_log` y `error_log`)
+
+Un servidor web en producción genera información constante sobre qué ocurre en él. Nginx divide esta información en dos archivos principales ubicados por defecto en `/var/log/nginx/`:
+
+- **`access.log` (registro de accesos):** Registra cada petición HTTP/HTTPS que recibe el servidor (quién la hace, qué recurso pide, qué código de estado se devolvió y cuántos bytes se transfirieron). Sirve para **auditoría, estadísticas de tráfico y detección de ataques**.
+    
+- **`error.log` (registro de errores):** Registra fallos de configuración, problemas de permisos, archivos no encontrados, caídas de _backends_ o alertas del propio servicio. Es la **primera herramienta para resolver incidencias**.
+
+**Niveles de severidad en `error_log`**
+
+La directiva `error_log` acepta un nivel mínimo de gravedad. Si configuras `warn`, Nginx registrará `warn` y todos los niveles más graves que estén por debajo en la tabla:
+
+|**Nivel**|**Significado**|**Uso habitual**|
+|---|---|---|
+|`debug`|Traza completa de cada paso interno|Solo depuración puntual (genera ficheros enormes)|
+|`info` / `notice`|Eventos informativos normales|Seguimiento detallado en pruebas|
+|`warn`|Advertencias que no detienen el servicio|Entornos de preproducción|
+|`error`|**Valor recomendado en producción.** Fallos al procesar peticiones|Producción estándar|
+|`crit` / `alert` / `emerg`|Fallos críticos que requieren intervención inmediata|Producción con volumen masivo de tráfico|
+
+**Anatomía de una línea en `access.log`**
+
+Por defecto, Nginx guarda los accesos con el formato estándar `combined`:
+
+```
+192.168.50.50 - alumno1 [16/Dec/2026:12:45:10 +0100] "GET /privado/ HTTP/1.1" 200 612 "-" "Mozilla/5.0 (X11; Linux x86_64)..."
+```
+
+Cada campo corresponde a:
+
+1. **`192.168.50.50`**: IP del cliente (`$remote_addr`).
+    
+2. **`alumno1`**: Usuario autenticado por `auth_basic` (`$remote_user`, o `-` si es anónimo).
+    
+3. **`[16/Dec/2026:...]`**: Fecha, hora y zona horaria (`$time_local`).
+    
+4. **`"GET /privado/ HTTP/1.1"`**: Método, URI solicitada y versión HTTP (`$request`).
+    
+5. **`200`**: Código de estado HTTP devuelto (`$status`).
+    
+6. **`612`**: Tamaño de la respuesta en bytes (`$body_bytes_sent`).
+    
+7. **`"-"`**: Cabecera `Referer`, página desde la que llegó el usuario (`$http_referer`).
+    
+8. **`"Mozilla/5.0..."`**: Navegador o cliente utilizado (`$http_user_agent`).
+
+### 6.2. Personalización de registros (`log_format`)
+
+Si necesitas medir el rendimiento real del servidor (por ejemplo, cuánto tarda Nginx en responder cada petición), puedes definir un formato personalizado con **`log_format`** dentro del bloque `http { ... }` de `/etc/nginx/nginx.conf`:
+
+```nginx
+# En /etc/nginx/nginx.conf (dentro de http { ... })
+log_format rendimiento '$remote_addr - $remote_user [$time_local] '
+                       '"$request" $status $body_bytes_sent '
+                       'rt=$request_time';
+```
+
+Aplicado a nuestro Server Block sería:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name intranet.asir.local;
+
+    access_log /var/log/nginx/intranet.access.log rendimiento;
+    error_log  /var/log/nginx/intranet.error.log error;
+    ...
+}
+```
+
+### 6.3. Análisis de registros y estadísticas desde consola
+
+En administración de sistemas no se abren los _logs_ con un editor gráfico; se filtran y agregan directamente desde la terminal.
+
+**Seguimiento en tiempo real (ideal para depurar incidencias)**
+
+```shell
+sudo tail -f /var/log/nginx/error.log
+```
+
+**Estadísticas rápidas con `awk`, `sort` y `uniq`**
+
+```shell
+# 1. Contar peticiones agrupadas por código de estado HTTP (200, 404, 403, 500...)
+awk '{print $9}' /var/log/nginx/access.log | sort | uniq -c | sort -nr
+
+# 2. Top 10 de IPs con más peticiones (útil para detectar bots o fuerza bruta)
+awk '{print $1}' /var/log/nginx/access.log | sort | uniq -c | sort -nr | head -n 10
+
+# 3. URLs que están generando errores 404 (enlaces rotos o escaneos)
+awk '$9 == 404 {print $7}' /var/log/nginx/access.log | sort | uniq -c | sort -nr
+```
+
+**Generación de informes visuales con GoAccess**
+
+Para elaborar estadísticas visuales rápidas (tanto en terminal como en un informe HTML), una de las herramientas más usadas en entornos Linux es **GoAccess**:
+
+```shell
+sudo apt update && sudo apt install -y goaccess
+
+# Análisis interactivo en terminal
+sudo goaccess /var/log/nginx/access.log --log-format=COMBINED
+
+# Generar un informe HTML estático
+sudo goaccess /var/log/nginx/access.log --log-format=COMBINED -o /var/www/html/informe.html
+```
+
+### 6.4. Rotación de registros (`logrotate`)
+
+Si un servidor web nunca vacía sus registros, `/var/log/nginx/` acabará llenando el disco y tumbando el sistema. En Debian/Ubuntu, el servicio **`logrotate`** se encarga automáticamente de rotar, comprimir y eliminar los _logs_ antiguos según las reglas de `/etc/logrotate.d/nginx`:
+
+```shell
+cat /etc/logrotate.d/nginx
+```
+
+Sus parámetros clave suelen ser:
+
+- **`daily`** y **`rotate 14`**: rota los archivos cada día y conserva los últimos 14 días.
+    
+- **`compress`**: comprime los archivos rotados en `.gz` para ahorrar espacio.
+    
+- **`postrotate` (señal `USR1`)**: tras mover el archivo antiguo, envía la señal `USR1` al proceso maestro de Nginx para que abra los nuevos archivos de _log_ **sin reiniciar el servicio ni cortar conexiones**.
+
+### 6.5. Monitorización del servicio y pruebas de carga
+
+Además de los _logs_ de Nginx, la monitorización completa del servicio combina tres fuentes:
+
+1. **Estado y registros del sistema (`systemd`):**
+    
+    ```shell
+    sudo systemctl status nginx
+    sudo journalctl -u nginx -n 20 --no-pager
+    ```
+    
+2. **Métricas en tiempo real (`ngx_http_stub_status_module`):** Tal como vimos en el Taller 3, el _endpoint_ `/nginx_status` permite vigilar conexiones activas (`Reading`, `Writing`, `Waiting`) y detectar si `handled` cae por debajo de `accepts`.
+    
+3. **Pruebas de carga (_Benchmarking_) con `ab` (ApacheBench):** Incluida en el paquete `apache2-utils` (ya instalado en el punto 5), permite simular usuarios concurrentes para medir cuántas peticiones por segundo aguanta Nginx y observar cómo reaccionan los _logs_ y `stub_status`:
+    
+    ```shell
+    # Enviar 1.000 peticiones totales (-n) con 50 usuarios concurrentes (-c)
+    ab -n 1000 -c 50 http://192.168.50.20/
+    ```
+    
+    _Métricas clave a observar en la salida:_ **`Requests per second`** (rendimiento), **`Time per request`** (latencia media) y **`Failed requests`** (debe ser `0`).
